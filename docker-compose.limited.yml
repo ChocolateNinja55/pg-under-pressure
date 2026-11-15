@@ -1,0 +1,141 @@
+# The whole stack with a limited and supervised database.
+#   docker compose -f docker-compose.limited.yml up -d --build
+#
+# Start docker-compose.yml first: it imports the data into the apartments_pgdata volume,
+# and this file uses the same volume, so nothing is imported again.
+#
+# Change the limits in the "Database limits" part below (or set the variables in the shell,
+# e.g. PG_CPUS=0.2 docker compose -f docker-compose.limited.yml up -d) and run the command again.
+# Only the postgres container is recreated.
+name: apartments
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: ${TZ:-Europe/Warsaw}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+    # ---- Database limits (container) ----
+    # Number of CPU cores the database can use, e.g. 0.2, 0.5, 2.
+    cpus: ${PG_CPUS:-0.2}
+    # Memory limit, e.g. 128m, 256m, 1g. Going over it triggers the OOM killer.
+    # 128m is set on purpose: the heavy dashboard queries make the OOM killer crash the database.
+    mem_limit: ${PG_MEMORY:-128m}
+    # Memory + swap. The same value as mem_limit means no swap.
+    memswap_limit: ${PG_MEMORY:-128m}
+    # Shared memory (/dev/shm), used by parallel queries.
+    shm_size: ${PG_SHM_SIZE:-64m}
+    # Supervision: when the OOM killer or a crash stops the database, Docker starts it again
+    # and the worker logs the downtime.
+    restart: unless-stopped
+
+    # ---- Database limits (PostgreSQL settings) ----
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-32MB}
+      - -c
+      - work_mem=${PG_WORK_MEM:-4MB}
+      - -c
+      - max_parallel_workers_per_gather=${PG_MAX_PARALLEL_WORKERS:-0}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-100}
+      - -c
+      - log_min_duration_statement=1000
+      # PostgreSQL writes log times in log_timezone, not in TZ.
+      - -c
+      - log_timezone=${TZ:-Europe/Warsaw}
+
+  worker:
+    build: ./worker
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: ${TZ:-Europe/Warsaw}
+      DATA_DIR: /data
+      LOG_DIR: /logs
+      HEALTH_INTERVAL_SECONDS: ${HEALTH_INTERVAL_SECONDS:-5}
+      HEALTH_SLOW_MS: ${HEALTH_SLOW_MS:-500}
+    volumes:
+      - ./data:/data:ro
+      - ./logs:/logs
+      - ./worker/migrations/versions:/app/migrations/versions
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.2.3
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: ${TZ:-Europe/Warsaw}
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/apartments.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports:
+      - "${GRAFANA_HOST_PORT:-3001}:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  netdata:
+    image: netdata/netdata:v2.12.0
+    hostname: apartments-netdata
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: ${TZ:-Europe/Warsaw}
+      DISABLE_TELEMETRY: 1
+    ports:
+      - "${NETDATA_HOST_PORT:-19999}:19999"
+    cap_add:
+      - SYS_PTRACE
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    volumes:
+      - ./netdata/go.d/postgres.conf:/etc/netdata/go.d/postgres.conf:ro
+      - ./netdata/go.d/sd/docker.conf:/etc/netdata/go.d/sd/docker.conf:ro
+      - netdata-lib:/var/lib/netdata
+      - netdata-cache:/var/cache/netdata
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /etc/os-release:/host/etc/os-release:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  # The same database files as docker-compose.yml.
+  pgdata:
+    name: apartments_pgdata
+  grafana-data:
+  netdata-lib:
+  netdata-cache:

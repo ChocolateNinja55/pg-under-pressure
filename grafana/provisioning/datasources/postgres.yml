@@ -1,0 +1,16 @@
+apiVersion: 1
+
+datasources:
+  - name: Apartments DB
+    uid: apartments-pg
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: ${POSTGRES_USER}
+    isDefault: true
+    jsonData:
+      database: ${POSTGRES_DB}
+      sslmode: disable
+      postgresVersion: 1700
+      maxOpenConns: 20
+    secureJsonData:
+      password: ${POSTGRES_PASSWORD}

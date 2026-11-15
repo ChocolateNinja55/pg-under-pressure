@@ -1,0 +1,19 @@
+[project]
+name = "apartments-worker"
+version = "1.0.0"
+description = "Runs migrations, loads the apartments CSV files and monitors the database health."
+requires-python = ">=3.12,<4.0"
+dependencies = [
+    "psycopg[binary] (>=3.3.6,<4.0.0)",
+    "sqlalchemy (>=2.1.4,<3.0.0)",
+    "alembic (>=1.20.0,<2.0.0)",
+]
+
+[tool.poetry]
+package-mode = false
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^9.1.1"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

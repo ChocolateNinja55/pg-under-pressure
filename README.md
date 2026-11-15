@@ -1,0 +1,542 @@
+# Apartments DB - PostgreSQL + Netdata + Grafana + worker w Pythonie
+
+Projekt uruchamia w Docker Compose bazę PostgreSQL z danymi o ogłoszeniach mieszkań w Polsce
+(sprzedaż i wynajem, 2023-08 .. 2024-06, ok. 266 tys. wierszy), monitoring bazy w Netdata,
+dashboard w Grafanie z ciężkimi zapytaniami analitycznymi oraz workera w Pythonie, który
+wykonuje migracje, ładuje dane i pilnuje, czy baza działa.
+
+Są dwa pliki Docker Compose, każdy z pełną konfiguracją wszystkich usług:
+
+1. **`docker-compose.yml`** - baza bez ograniczeń. Uruchamiany jako pierwszy: tworzy schemat i importuje dane.
+2. **`docker-compose.limited.yml`** - ta sama konfiguracja, ale baza ma ograniczone CPU i pamięć,
+   zmienione ustawienia PostgreSQL i automatyczny restart (nadzór). Na nim zmienia się parametry
+   (ich wartości są w pliku `.env`) i obserwuje, jak wpływają na czas zapytań i stabilność bazy.
+
+## Wymagania
+
+- Docker z Docker Compose v2 (Docker Desktop na Windows/macOS albo Docker Engine na Linuksie).
+- Wolne porty: `5433`, `3001`, `19999` (można je zmienić w `.env`).
+- Opcjonalnie do testu end-to-end: `bash`, `curl`, `jq`.
+
+Nie trzeba instalować Pythona, PostgreSQL ani niczego innego - wszystko działa w kontenerach.
+
+## Uruchomienie
+
+### Krok 1. Pełny stack (bez ograniczeń)
+
+```bash
+docker compose up -d --build
+```
+
+Pierwsze uruchomienie trwa ok. 1 minuty (budowa obrazu workera, pobranie obrazów, import danych).
+Postęp widać w logach workera:
+
+```bash
+docker compose logs -f worker
+```
+
+Gdy pojawi się `Data ready: 266415 listings from 19 files`, dane są w bazie. Warto teraz otworzyć
+Grafanę i zanotować czasy zapytań - to punkt odniesienia.
+
+### Krok 2. Stack z ograniczeniami
+
+```bash
+docker compose -f docker-compose.limited.yml up -d --build
+```
+
+Docker odtworzy tylko kontener `postgres` - już z limitami. Pozostałe usługi działają dalej,
+a dane nie są importowane ponownie (patrz [Gdzie są dane bazy](#gdzie-są-dane-bazy)).
+
+### Krok 3. Zmiana parametrów
+
+Zmień wartości `PG_*` w pliku `.env` (opis w [Parametry do zmiany](#parametry-do-zmiany))
+i uruchom ponownie tę samą komendę:
+
+```bash
+docker compose -f docker-compose.limited.yml up -d
+```
+
+Parametry można też podać jednorazowo, bez edycji pliku (zmienna w konsoli ma pierwszeństwo przed `.env`):
+
+```bash
+PG_CPUS=0.5 PG_MEMORY=256m docker compose -f docker-compose.limited.yml up -d
+```
+
+Powrót do bazy bez ograniczeń: `docker compose up -d`.
+
+### Zatrzymanie
+
+```bash
+docker compose down        # zatrzymuje kontenery, dane bazy zostają
+docker compose down -v     # zatrzymuje i usuwa wszystkie dane (przy następnym starcie import od nowa)
+```
+
+`docker compose down` działa tak samo dla obu plików (wspólna nazwa projektu `apartments`).
+
+## Parametry do zmiany
+
+**Wartości parametrów zmieniaj w pliku `.env`** (zmienne `PG_*`), a nie w `docker-compose.limited.yml`.
+Po zmianie uruchom `docker compose -f docker-compose.limited.yml up -d` - Docker odtworzy kontener
+`postgres` z nowymi wartościami. Przykład - słabszy serwer z większym `work_mem`:
+
+```bash
+# .env
+PG_CPUS=0.5
+PG_MEMORY=256m
+PG_WORK_MEM=16MB
+```
+
+Zmienne `PG_*` używa tylko usługa `postgres` w `docker-compose.limited.yml` - `docker-compose.yml`
+je pomija. Jednorazowo można też podać zmienną w konsoli (ma pierwszeństwo przed `.env`).
+W `docker-compose.limited.yml` każdy parametr ma postać `${ZMIENNA:-wartość_domyślna}`:
+wartość po `:-` obowiązuje tylko wtedy, gdy zmiennej nie ma w `.env` ani w konsoli.
+
+### Zasoby kontenera (Docker)
+
+| Zmienna       | Klucz w compose  | Domyślnie | Znaczenie |
+|---------------|------------------|-----------|-----------|
+| `PG_CPUS`     | `cpus`           | `0.2`     | ile rdzeni CPU może użyć baza (np. `0.2`, `1`, `2`). Mniej = wolniejsze zapytania, rośnie czas healthchecka |
+| `PG_MEMORY`   | `mem_limit`      | `128m`    | limit pamięci RAM (np. `128m`, `512m`, `1g`). Przekroczenie = OOM killer zabija proces bazy |
+| `PG_MEMORY`   | `memswap_limit`  | `128m`    | pamięć + swap. Ta sama wartość co `mem_limit` oznacza brak swapu |
+| `PG_SHM_SIZE` | `shm_size`       | `64m`     | pamięć współdzielona `/dev/shm`, używana przez zapytania równoległe |
+| -             | `restart`        | `unless-stopped` | nadzór: po awarii Docker sam uruchamia bazę ponownie |
+
+### Ustawienia PostgreSQL (`command`)
+
+| Zmienna                   | Parametr PostgreSQL               | Domyślnie | Znaczenie |
+|---------------------------|-----------------------------------|-----------|-----------|
+| `PG_SHARED_BUFFERS`       | `shared_buffers`                  | `32MB`    | pamięć podręczna danych w bazie. Mniej = więcej odczytów z dysku |
+| `PG_WORK_MEM`             | `work_mem`                        | `4MB`     | pamięć na sortowanie / hash join w jednej operacji. Mniej = sortowanie na dysku (wolniej) |
+| `PG_MAX_PARALLEL_WORKERS` | `max_parallel_workers_per_gather` | `0`       | ile dodatkowych procesów może wykonywać jedno zapytanie. `0` = bez równoległości |
+| `PG_MAX_CONNECTIONS`      | `max_connections`                 | `100`     | maksymalna liczba połączeń. Po jej przekroczeniu nowe połączenia są odrzucane (`too many clients`) |
+| -                         | `log_min_duration_statement`      | `1000`    | zapytania dłuższe niż 1 s trafiają do logu (`docker compose logs postgres`) |
+
+### Przykładowe scenariusze
+
+Ustawienia z kolumny „Ustawienia” wpisz w `.env` (pozostałe zmienne `PG_*` zostaw bez zmian).
+
+| Scenariusz                    | Ustawienia                              | Czego się spodziewać |
+|-------------------------------|-----------------------------------------|----------------------|
+| brak pamięci                  | `PG_CPUS=0.2 PG_MEMORY=128m` (domyślne) | OOM killer zabija proces bazy, baza się restartuje, worker loguje awarię |
+| słaby serwer, ale stabilny    | `PG_CPUS=0.5 PG_MEMORY=256m`            | zapytania 2-5 razy wolniejsze, wszystko działa |
+| sortowanie na dysku           | `PG_WORK_MEM=64kB`                      | wolniejsze panele z funkcją okna i self joinem (ok. 1,5-2 razy) |
+| więcej zasobów                | `PG_CPUS=4 PG_MEMORY=2g PG_MAX_PARALLEL_WORKERS=4 PG_WORK_MEM=64MB` | czasy wracają do poziomu zbliżonego do pełnego stacka |
+
+Inne opcje Docker Compose, które można dodać do usługi `postgres`: `cpuset` (konkretne rdzenie, np. `"0,1"`),
+`pids_limit` (limit liczby procesów), `blkio_config` (limit odczytu/zapisu dysku - wymaga podania urządzenia).
+
+## Gdzie są dane bazy
+
+Pliki bazy są zapisane na dysku w wolumenie Dockera `apartments_pgdata`
+(sprawdzisz go: `docker volume inspect apartments_pgdata`). Oba pliki compose używają tego samego
+wolumenu, więc:
+
+- import danych wykonuje się tylko raz - przy pierwszym uruchomieniu `docker-compose.yml`,
+- przełączanie między wariantami, `docker compose down` i restart komputera nie usuwają danych,
+- dodatkowo worker zapisuje zaimportowane pliki w tabeli `data_loads` i pomija je przy kolejnym starcie.
+
+Dane usuwa dopiero `docker compose down -v`.
+
+Wolumen Dockera zamiast katalogu w projekcie jest celowy: PostgreSQL wymaga uprawnień `0700`
+do katalogu danych, a tych nie da się ustawić na dyskach Windows (np. projekt na `E:\` w WSL
+lub Docker Desktop) - baza w ogóle by nie wystartowała.
+
+### Adresy
+
+| Usługa     | Adres                     | Logowanie                                  |
+|------------|---------------------------|--------------------------------------------|
+| Grafana    | http://localhost:3001     | `admin` / `admin` (podgląd działa bez logowania) |
+| Netdata    | http://localhost:19999    | bez logowania (okno logowania do chmury można pominąć) |
+| PostgreSQL | `localhost:5433`          | baza `apartments`, użytkownik `app` / `app` |
+| Logi workera | `logs/worker.log`       | -                                          |
+
+### Zajęty port?
+
+Zmień `POSTGRES_HOST_PORT`, `GRAFANA_HOST_PORT` lub `NETDATA_HOST_PORT` w `.env` i uruchom
+`docker compose up -d`. Zmienia się tylko port na komputerze - usługi w sieci Dockera łączą się dalej tak samo.
+
+### Strefa czasowa logów
+
+Zmienna `TZ` w `.env` (domyślnie `Europe/Warsaw`) ustawia strefę czasową we wszystkich kontenerach,
+więc czasy w logach workera i PostgreSQL zgadzają się z czasem serwera. Na serwerze w innej strefie
+zmień ją na wynik `cat /etc/timezone` (Linux) lub nazwę strefy z listy IANA, np. `Europe/London`.
+
+## Architektura
+
+```
+                         komputer (host)
+  ┌──────────────────────────────────────────────────────────────────────┐
+  │  przeglądarka ──► :3001 Grafana          przeglądarka ──► :19999 Netdata │
+  └──────────────────────────────────────────────────────────────────────┘
+                 │                                        │
+  ───────────────┼────────── sieć Dockera (apartments_default) ───────┼──────
+                 │ SQL (dashboard)                         │ metryki PostgreSQL
+                 ▼                                        ▼
+          ┌─────────────┐   migracje, COPY CSV,    ┌──────────────────┐
+          │   worker    │ ───────────────────────► │     postgres     │
+          │  (Python)   │   healthcheck co 5 s     │  PostgreSQL 17   │
+          └─────────────┘ ◄─────────────────────── └──────────────────┘
+             │       │                                     │
+     data/*.csv    logs/worker.log                volumen pgdata
+     (tylko odczyt)                                    ▲
+                                                       │ CPU / RAM kontenera
+                                         Netdata (cgroups + docker.sock)
+```
+
+### Kontenery
+
+| Kontener   | Obraz                       | Rola |
+|------------|-----------------------------|------|
+| `postgres` | `postgres:17-alpine`        | baza danych; pliki w wolumenie `apartments_pgdata`; healthcheck `pg_isready` |
+| `worker`   | budowany z `worker/`        | migracje, import danych, monitorowanie dostępności bazy |
+| `grafana`  | `grafana/grafana:13.2.3`    | wizualizacja danych z bazy; źródło danych i dashboard ładowane automatycznie (provisioning) |
+| `netdata`  | `netdata/netdata:v2.12.0`   | monitoring w czasie rzeczywistym: metryki PostgreSQL oraz CPU / pamięć kontenerów |
+
+Kolejność startu: `postgres` musi być zdrowy (`service_healthy`), dopiero wtedy startują `worker`,
+`grafana` i `netdata`.
+
+### Worker - co robi po kolei
+
+1. Czeka, aż baza przyjmuje połączenia.
+2. Uruchamia migracje Alembic (`alembic upgrade head`) z katalogu `worker/migrations/versions`.
+3. Ładuje pliki `data/apartments_*.csv` poleceniem `COPY`. Każdy plik w jednej transakcji;
+   nazwa pliku trafia do tabeli `data_loads`, więc przy kolejnym starcie nie jest ładowany ponownie.
+   Z nazwy pliku wynika typ oferty (`sale` / `rent`) i miesiąc.
+4. Co 5 sekund sprawdza bazę na stałym połączeniu i zapisuje wynik do `health_checks`.
+   - Gdy połączenie się zerwie lub baza nie odpowiada - log `DATABASE DOWN`.
+   - Gdy baza wróci - log `DATABASE UP again ... after X s of downtime` i wpis do `downtime_events`.
+   - Gdy sprawdzenie trwa dłużej niż `HEALTH_SLOW_MS` - log `Database is slow`.
+
+   Stałe połączenie jest celowe: przy awarii (np. OOM killer zabija proces bazy) PostgreSQL zrywa
+   wszystkie połączenia, więc worker zauważy nawet awarię, po której baza wstanie przed kolejnym sprawdzeniem.
+
+Przykładowy log:
+
+```
+ERROR   [health] DATABASE DOWN at 2026-10-12T14:52:12+02:00: consuming input failed: server closed the connection unexpectedly
+ERROR   [health] DATABASE UP again at 2026-10-12T14:52:17+02:00 after 5.1 s of downtime
+WARNING [health] Database is slow: health check took 812 ms (6 active queries)
+```
+
+Jeśli worker się wyłączy (np. baza padnie w trakcie importu), Docker uruchamia go ponownie (`restart: unless-stopped`).
+
+### Schemat bazy
+
+| Tabela            | Zawartość |
+|-------------------|-----------|
+| `listings`        | ogłoszenia: miasto, metraż, pokoje, piętro, rok budowy, współrzędne, odległości od POI, cena, typ oferty, miesiąc |
+| `data_loads`      | które pliki CSV zostały już załadowane |
+| `health_checks`   | wyniki sprawdzeń workera (czas odpowiedzi, liczba aktywnych zapytań) |
+| `downtime_events` | okresy niedostępności bazy |
+| `alembic_version` | aktualna wersja migracji |
+
+### Dashboard w Grafanie
+
+Dashboard „Apartments - database load” otwiera się jako strona startowa i odświeża co 30 s.
+
+- **Górny rząd - stan bazy** (dane od workera): liczba ogłoszeń, czas ostatniego sprawdzenia,
+  wykres czasu odpowiedzi, liczba aktywnych zapytań, lista awarii.
+- **Dolny rząd - ciężkie zapytania**:
+  - mediana ceny za m² wg miesięcy (`percentile_cont`),
+  - rentowność najmu wg miast (porównanie median sprzedaży i najmu),
+  - pary podobnych mieszkań (self join tabeli),
+  - liczba ofert w promieniu ok. 200 m (geograficzny self join - najcięższe zapytanie),
+  - największe spadki cen tego samego ogłoszenia (funkcja okna `lag`),
+  - cena za m² wg odległości od centrum.
+
+Filtr **City** u góry ogranicza zapytania do wybranych miast. Czas wykonania zapytania widać
+w *Query inspector* panelu.
+
+### Wariant z limitami (`docker-compose.limited.yml`)
+
+Plik zawiera pełną konfigurację wszystkich usług - taką samą jak `docker-compose.yml`. Różni się
+tylko usługa `postgres`: ma limity zasobów, nadzór (`restart: unless-stopped`) i zmienione ustawienia
+PostgreSQL (opis w [Parametry do zmiany](#parametry-do-zmiany)). Wartości limitów i ustawień zmienia się
+w pliku `.env`, nie w tym pliku. Jeśli zmieniasz coś w innych usługach,
+zmień to w obu plikach.
+
+Efekt limitów widać w Grafanie (czas zapytań, czas odpowiedzi healthchecka), w Netdata
+(sekcja kontenera `apartments-postgres-1`: użycie CPU względem limitu, pamięć) i w logach workera.
+
+Zmierzone czasy najcięższego panelu (laptop 8 rdzeni, 16 GB):
+
+| Tryb                        | Czas   | Wynik |
+|-----------------------------|--------|-------|
+| pełny stack                 | ~4 s   | OK |
+| 0.5 CPU / 256 MB            | ~8 s   | OK, wolniej |
+| 0.2 CPU / 128 MB (domyślne w `docker-compose.limited.yml`) | -      | OOM killer zabija proces bazy, PostgreSQL się restartuje, worker loguje awarię |
+
+Awarię można też wywołać ręcznie: `docker compose stop postgres`, odczekać, `docker compose start postgres`.
+
+### Przykładowy błąd - brak pamięci (OOM)
+
+Prawdziwy przebieg z `docker-compose.limited.yml` (0.2 CPU / 128 MB) podczas odświeżania dashboardu.
+
+**1. Log PostgreSQL** (`docker compose logs postgres`) - jądro zabija proces wykonujący najcięższe
+zapytanie (self join), baza zrywa wszystkie połączenia i odtwarza się z WAL:
+
+```
+14:52:12.180 CEST [1] LOG:  server process (PID 91) was terminated by signal 9: Killed
+14:52:12.180 CEST [1] DETAIL:  Failed process was running: SELECT a.city, count(*) AS "similar pairs", ... FROM listings a JOIN listings b ...
+14:52:12.180 CEST [1] LOG:  terminating any other active server processes
+14:52:12.280 CEST [420] FATAL:  the database system is in recovery mode
+14:52:12.382 CEST [1] LOG:  all server processes terminated; reinitializing
+14:52:12.884 CEST [424] LOG:  database system was not properly shut down; automatic recovery in progress
+14:52:12.888 CEST [424] LOG:  redo done at 0/99C9740 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+```
+
+`signal 9: Killed` oznacza, że proces zabił OOM killer (przekroczony `mem_limit`).
+Potwierdzenie w Dockerze:
+
+```bash
+docker inspect apartments-postgres-1 --format '{{.State.OOMKilled}}'   # true
+```
+
+**2. Log workera** (`logs/worker.log`):
+
+```
+2026-10-12 14:52:12,182 ERROR   [health] DATABASE DOWN at 2026-10-12T14:52:12+02:00: consuming input failed: server closed the connection unexpectedly
+2026-10-12 14:52:17,195 ERROR   [health] DATABASE UP again at 2026-10-12T14:52:17+02:00 after 5.1 s of downtime
+```
+
+**3. Tabela `downtime_events`** (panel „Downtime events” w Grafanie):
+
+| started_at          | ended_at | duration [s] | error |
+|---------------------|----------|--------------|-------|
+| 2026-10-12 14:52:12 | 14:52:17 | 5.1          | consuming input failed: server closed the connection unexpectedly |
+
+**4. Grafana** - panele, których zapytania trwały w chwili awarii, pokazują błąd (czerwony trójkąt w rogu panelu), np.:
+
+```
+db query error: unexpected EOF
+failed to connect to `user=app database=apartments`: ... FATAL: the database system is in recovery mode (SQLSTATE 57P03)
+```
+
+Przy następnym odświeżeniu (30 s) panele ładują się znowu - baza działa dalej, bo PostgreSQL sam się odtworzył.
+
+## Zapytania obciążające bazę (analiza ręczna)
+
+Poniżej są zapytania z dolnego rzędu dashboardu („Heavy analytical queries”) w postaci gotowej
+do wklejenia w `psql`, każde poprzedzone `EXPLAIN (ANALYZE, BUFFERS)`. Panele z górnego rzędu
+(stan bazy) czytają małe tabele `health_checks` i `downtime_events`, więc tu ich nie ma.
+
+Połączenie z bazą:
+
+```bash
+docker compose exec postgres psql -U app -d apartments     # z kontenera
+psql -h localhost -p 5433 -U app -d apartments             # z komputera (hasło: app)
+```
+
+W `psql` warto włączyć `\timing on` - wtedy po każdym zapytaniu widać też czas po stronie klienta.
+
+Uwagi:
+
+- W Grafanie zapytania zawierają filtr `AND city IN ($city)`. Poniżej go nie ma - to odpowiada
+  ustawieniu filtra **City** na `All`. Aby ograniczyć zapytanie do miast, dopisz np.
+  `AND city IN ('warszawa', 'krakow')` (w self joinach: `AND a.city IN (...)`).
+- `EXPLAIN ANALYZE` naprawdę wykonuje zapytanie. Na `docker-compose.limited.yml` z domyślnymi
+  limitami zapytania 3 i 4 mogą wywołać OOM i restart bazy - tak samo jak z Grafany.
+- Bez `EXPLAIN (ANALYZE, BUFFERS)` dostajesz samo zapytanie - tak, jak wykonuje je Grafana.
+- Parametry PostgreSQL można zmienić tylko dla bieżącej sesji, bez restartu kontenera, np.
+  `SET work_mem = '64MB';` albo `SET max_parallel_workers_per_gather = 0;`, i porównać plany.
+
+Na co patrzeć w wyniku `EXPLAIN ANALYZE`:
+
+| Element planu | Znaczenie |
+|---------------|-----------|
+| `Execution Time` | całkowity czas wykonania w bazie |
+| `Sort Method: external merge  Disk: ...` | sortowanie nie zmieściło się w `work_mem` i poszło na dysk |
+| `Sort Method: quicksort  Memory: ...` | sortowanie w pamięci |
+| `Seq Scan` / `Index Scan` / `Bitmap Index Scan` | odczyt całej tabeli / odczyt przez indeks |
+| `loops=N` | ile razy wykonano węzeł (czas `actual time` jest podany dla jednego wykonania) |
+| `rows=` w `cost` vs w `actual` | szacunek planisty vs rzeczywistość; duża różnica = zły plan |
+| `Workers Launched: N` | liczba procesów równoległych (`max_parallel_workers_per_gather`) |
+| `Buffers: shared hit / read` | strony z pamięci podręcznej (`shared_buffers`) / z dysku |
+
+Zmierzone czasy (pełny stack, laptop 8 rdzeni, 16 GB, domyślne ustawienia PostgreSQL):
+
+| # | Panel | `Execution Time` | Co obciąża bazę |
+|---|-------|------------------|-----------------|
+| 1 | Median sale price per m² by month | ~0,4 s | `Seq Scan` + sortowanie na dysku (~8 MB) |
+| 2 | Gross rental yield by city | ~0,2 s | dwie agregacje `percentile_cont`, sortowanie na dysku |
+| 3 | Similar listing pairs | ~2,3 s | self join (`Merge Join`), ok. 770 tys. par kandydatów |
+| 4 | Sale listings within ~200 m | ~3,8 s | self join (`Nested Loop`), 21 501 przejść po indeksie - najcięższe |
+| 5 | Biggest price drops (window function) | ~0,4 s | funkcja okna `lag`, sortowanie na dysku (~16 MB) |
+| 6 | Median price per m² by distance to centre | ~0,1 s | `Seq Scan` + sortowanie na dysku (~12 MB) |
+
+Tabela `listings` ma indeksy: `listings_pkey (id)`, `ix_listings_listing_id (listing_id)`
+i `ix_listings_offer_month_city (offer_type, snapshot_month, city)`.
+
+### 1. Mediana ceny za m² wg miesięcy (`percentile_cont`)
+
+Agregacja po wszystkich ofertach sprzedaży. `percentile_cont` musi posortować wartości w każdej grupie.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT to_char(snapshot_month, 'YYYY-MM') AS month,
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'warszawa') AS warszawa,
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'krakow') AS krakow,
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'gdansk') AS gdansk,
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'wroclaw') AS wroclaw,
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'poznan') AS poznan,
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'lodz') AS lodz
+FROM listings
+WHERE offer_type = 'sale'
+GROUP BY 1
+ORDER BY 1;
+```
+
+### 2. Rentowność najmu wg miast (mediany sprzedaży i najmu)
+
+Dwie osobne agregacje (sprzedaż i najem) po mieście i liczbie pokoi, potem złączenie wyników.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+WITH sale AS (
+  SELECT city, rooms, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS price
+  FROM listings WHERE offer_type = 'sale' GROUP BY 1, 2
+), rent AS (
+  SELECT city, rooms, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS price
+  FROM listings WHERE offer_type = 'rent' GROUP BY 1, 2
+)
+SELECT sale.city, round(avg(12 * rent.price / sale.price * 100)::numeric, 2) AS "yield %"
+FROM sale JOIN rent USING (city, rooms)
+GROUP BY 1
+ORDER BY 2 DESC;
+```
+
+### 3. Pary podobnych mieszkań (self join)
+
+Złączenie tabeli z samą sobą: to samo miasto, miesiąc, liczba pokoi i metraż ±1 m².
+Liczba par rośnie z kwadratem liczby ofert w mieście, więc zapytanie zużywa dużo CPU i pamięci.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT a.city,
+  count(*) AS "similar pairs",
+  round(avg(abs(a.price - b.price))) AS "avg price gap"
+FROM listings a
+JOIN listings b
+  ON a.city = b.city AND a.snapshot_month = b.snapshot_month AND a.offer_type = b.offer_type
+ AND a.rooms = b.rooms AND a.id < b.id
+ AND abs(a.square_meters - b.square_meters) < 1
+WHERE a.offer_type = 'sale'
+  AND a.snapshot_month = (SELECT max(snapshot_month) FROM listings)
+GROUP BY 1
+ORDER BY 2 DESC;
+```
+
+### 4. Liczba ofert w promieniu ok. 200 m (geograficzny self join)
+
+Najcięższe zapytanie. Dla każdej oferty (ok. 21,5 tys.) baza przegląda przez indeks wszystkie oferty
+z tego samego miasta i sprawdza odległość. Warunek na współrzędnych nie korzysta z indeksu.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT a.city, round(count(*)::numeric / count(DISTINCT a.id), 1) AS "avg neighbours"
+FROM listings a
+JOIN listings b
+  ON a.city = b.city AND a.snapshot_month = b.snapshot_month AND a.offer_type = b.offer_type AND a.id <> b.id
+ AND abs(a.latitude - b.latitude) < 0.002 AND abs(a.longitude - b.longitude) < 0.003
+WHERE a.offer_type = 'sale' AND a.snapshot_month = (SELECT max(snapshot_month) FROM listings)
+GROUP BY 1
+ORDER BY 2 DESC;
+```
+
+### 5. Największe spadki cen tego samego ogłoszenia (funkcja okna `lag`)
+
+Funkcja okna wymaga posortowania wszystkich ofert sprzedaży po `listing_id` i miesiącu.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT city, to_char(snapshot_month, 'YYYY-MM') AS month, rooms, square_meters AS "m²",
+  previous_price AS "previous price", price, round(100.0 * (price - previous_price) / previous_price, 1) AS "change %"
+FROM (
+  SELECT *, lag(price) OVER (PARTITION BY listing_id, offer_type ORDER BY snapshot_month) AS previous_price
+  FROM listings
+  WHERE offer_type = 'sale'
+) t
+WHERE previous_price IS NOT NULL
+ORDER BY (price - previous_price)::float / previous_price
+LIMIT 20;
+```
+
+### 6. Cena za m² wg odległości od centrum
+
+Agregacja po prawie całej tabeli (sprzedaż i najem) z grupowaniem po wyliczonej wartości.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT floor(centre_distance)::int || '-' || floor(centre_distance)::int + 1 || ' km' AS distance,
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE offer_type = 'sale') AS "sale PLN/m²",
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE offer_type = 'rent') * 100 AS "rent PLN/m² x100"
+FROM listings
+WHERE centre_distance < 12
+GROUP BY floor(centre_distance)
+ORDER BY floor(centre_distance);
+```
+
+## Migracje
+
+Migracje są w `worker/migrations/versions` (Alembic), a schemat opisany w `worker/app/models.py`.
+Worker wykonuje `alembic upgrade head` przy każdym starcie.
+
+Wygenerowanie nowej migracji po zmianie `models.py`:
+
+```bash
+docker compose run --rm --build worker alembic revision --autogenerate -m "opis zmiany"
+```
+
+Nowy plik pojawi się na dysku w `worker/migrations/versions` i zostanie wykonany przy następnym
+starcie workera (`docker compose up -d --build worker`).
+
+## Zależności workera (Poetry)
+
+Zależności są w `worker/pyproject.toml`, a dokładne wersje w `worker/poetry.lock`. Obraz Dockera
+instaluje je poleceniem `poetry install`, więc na każdym komputerze są te same wersje.
+Lokalnie (poza Dockerem) wystarczy `cd worker && poetry install`.
+
+Dodanie biblioteki bez instalowania Poetry na komputerze:
+
+```bash
+docker compose run --rm --no-deps -v "$PWD/worker:/app" worker poetry add nazwa-biblioteki
+docker compose build worker
+```
+
+## Testy
+
+```bash
+# testy jednostkowe (parsowanie plików CSV)
+docker compose run --rm --no-deps --build worker pytest -q
+
+# test end-to-end działającego stacka (wymaga curl i jq)
+./scripts/smoke_test.sh
+```
+
+Test end-to-end sprawdza wszystkie usługi (baza, migracje, dane, worker, Grafana, Netdata)
+i wykonuje każde zapytanie dashboardu przez API Grafany, podając czas. Można go uruchomić raz
+na pełnym stacku i raz na stacku z limitami, żeby porównać wyniki.
+
+## Struktura projektu
+
+```
+docker-compose.yml            pełny stack
+docker-compose.limited.yml    cały stack z limitami bazy + nadzorem (wartości limitów w .env)
+.env                          hasła, porty, limity bazy (PG_*)
+data/                         pliki CSV z danymi
+worker/
+  pyproject.toml, poetry.lock zależności (Poetry)
+  app/main.py                 start: migracje -> import -> monitorowanie
+  app/loader.py               import CSV
+  app/health.py               monitorowanie dostępności bazy
+  app/models.py               schemat bazy (dla Alembic)
+  migrations/                 migracje Alembic
+  tests/                      testy jednostkowe
+grafana/provisioning/
+  datasources/postgres.yml    źródło danych (PostgreSQL)
+  dashboards/dashboards.yml   skąd Grafana ładuje dashboardy
+  dashboards/apartments.json  dashboard
+netdata/go.d/                 konfiguracja kolektora PostgreSQL
+scripts/smoke_test.sh         test end-to-end
+logs/                         logi workera (tworzone automatycznie)
+```

@@ -1,0 +1,260 @@
+{
+  "uid": "apartments",
+  "title": "Apartments - database load",
+  "description": "Health of the database (from the worker) and heavy analytical queries on the apartments data.",
+  "tags": ["postgres", "apartments"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "30s",
+  "time": { "from": "now-30m", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "city",
+        "label": "City",
+        "type": "query",
+        "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+        "query": "SELECT DISTINCT city FROM listings ORDER BY 1",
+        "definition": "SELECT DISTINCT city FROM listings ORDER BY 1",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Database health (written by the worker)",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "panels": []
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Listings in database",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS listings FROM listings"
+        }
+      ],
+      "options": { "colorMode": "none", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Last health check",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 5 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT latency_ms FROM health_checks ORDER BY checked_at DESC LIMIT 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 100 },
+              { "color": "red", "value": 500 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Health check latency",
+      "description": "Time for the worker to connect and run a query. It grows when the database is overloaded or limited.",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 8, "w": 10, "x": 4, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT checked_at AS time, latency_ms AS \"latency\"\nFROM health_checks\nWHERE $__timeFilter(checked_at)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ms", "custom": { "fillOpacity": 15, "spanNulls": false } }, "overrides": [] }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Active queries",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 8, "w": 10, "x": 14, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT checked_at AS time, active_connections AS \"active queries\"\nFROM health_checks\nWHERE $__timeFilter(checked_at)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 60 } }, "overrides": [] }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Downtime events",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT started_at, ended_at, round(duration_seconds::numeric, 1) AS \"duration [s]\", error\nFROM downtime_events\nORDER BY started_at DESC\nLIMIT 50"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Heavy analytical queries (refresh every 30 s)",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 15 },
+      "id": 101,
+      "panels": []
+    },
+    {
+      "id": 10,
+      "type": "barchart",
+      "title": "Median sale price per m² by month (percentile_cont)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT to_char(snapshot_month, 'YYYY-MM') AS month,\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'warszawa') AS warszawa,\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'krakow') AS krakow,\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'gdansk') AS gdansk,\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'wroclaw') AS wroclaw,\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'poznan') AS poznan,\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE city = 'lodz') AS lodz\nFROM listings\nWHERE offer_type = 'sale'\nGROUP BY 1\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "currencyPLN", "decimals": 0 }, "overrides": [] },
+      "options": { "xField": "month", "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } }
+    },
+    {
+      "id": 11,
+      "type": "barchart",
+      "title": "Gross rental yield by city (sale vs rent medians)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH sale AS (\n  SELECT city, rooms, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS price\n  FROM listings WHERE offer_type = 'sale' AND city IN ($city) GROUP BY 1, 2\n), rent AS (\n  SELECT city, rooms, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS price\n  FROM listings WHERE offer_type = 'rent' AND city IN ($city) GROUP BY 1, 2\n)\nSELECT sale.city, round(avg(12 * rent.price / sale.price * 100)::numeric, 2) AS \"yield %\"\nFROM sale JOIN rent USING (city, rooms)\nGROUP BY 1\nORDER BY 2 DESC"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percent" }, "overrides": [] },
+      "options": { "xField": "city", "legend": { "showLegend": false } }
+    },
+    {
+      "id": 12,
+      "type": "barchart",
+      "title": "Similar listing pairs, last month (self join: same city, month, rooms, area ±1 m²)",
+      "description": "The heaviest query: joins the table with itself. Use it to see CPU limits.",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 25 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT a.city,\n  count(*) AS \"similar pairs\",\n  round(avg(abs(a.price - b.price))) AS \"avg price gap\"\nFROM listings a\nJOIN listings b\n  ON a.city = b.city AND a.snapshot_month = b.snapshot_month AND a.offer_type = b.offer_type\n AND a.rooms = b.rooms AND a.id < b.id\n AND abs(a.square_meters - b.square_meters) < 1\nWHERE a.offer_type = 'sale' AND a.city IN ($city)\n  AND a.snapshot_month = (SELECT max(snapshot_month) FROM listings)\nGROUP BY 1\nORDER BY 2 DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "avg price gap" },
+            "properties": [{ "id": "custom.hideFrom", "value": { "viz": true, "legend": true, "tooltip": false } }]
+          }
+        ]
+      },
+      "options": { "xField": "city", "legend": { "showLegend": false } }
+    },
+    {
+      "id": 13,
+      "type": "barchart",
+      "title": "Sale listings within ~200 m (geo self join, last month)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 25 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT a.city, round(count(*)::numeric / count(DISTINCT a.id), 1) AS \"avg neighbours\"\nFROM listings a\nJOIN listings b\n  ON a.city = b.city AND a.snapshot_month = b.snapshot_month AND a.offer_type = b.offer_type AND a.id <> b.id\n AND abs(a.latitude - b.latitude) < 0.002 AND abs(a.longitude - b.longitude) < 0.003\nWHERE a.offer_type = 'sale' AND a.snapshot_month = (SELECT max(snapshot_month) FROM listings) AND a.city IN ($city)\nGROUP BY 1\nORDER BY 2 DESC"
+        }
+      ],
+      "options": { "xField": "city", "legend": { "showLegend": false } }
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "Biggest price drops of the same listing (window function)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 34 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT city, to_char(snapshot_month, 'YYYY-MM') AS month, rooms, square_meters AS \"m²\",\n  previous_price AS \"previous price\", price, round(100.0 * (price - previous_price) / previous_price, 1) AS \"change %\"\nFROM (\n  SELECT *, lag(price) OVER (PARTITION BY listing_id, offer_type ORDER BY snapshot_month) AS previous_price\n  FROM listings\n  WHERE offer_type = 'sale' AND city IN ($city)\n) t\nWHERE previous_price IS NOT NULL\nORDER BY (price - previous_price)::float / previous_price\nLIMIT 20"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "barchart",
+      "title": "Median price per m² by distance to city centre",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "apartments-pg" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 34 },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT floor(centre_distance)::int || '-' || floor(centre_distance)::int + 1 || ' km' AS distance,\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE offer_type = 'sale') AS \"sale PLN/m²\",\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY price / square_meters) FILTER (WHERE offer_type = 'rent') * 100 AS \"rent PLN/m² x100\"\nFROM listings\nWHERE centre_distance < 12 AND city IN ($city)\nGROUP BY floor(centre_distance)\nORDER BY floor(centre_distance)"
+        }
+      ],
+      "fieldConfig": { "defaults": { "decimals": 0 }, "overrides": [] },
+      "options": { "xField": "distance", "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } }
+    }
+  ]
+}
