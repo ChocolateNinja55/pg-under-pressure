@@ -77,11 +77,11 @@ The instructions include:
 
 ## Security
 
-Run this stack only on a local lab machine.
-Do not run it on a machine that other people can reach over a network.
-The Compose files publish the PostgreSQL, Grafana and Netdata ports on all network interfaces.
+The stack is for a local lab machine, so it uses simple passwords.
 Grafana gives read access without a login and uses the default `admin` / `admin` account.
 Netdata runs with extra container privileges and reads the Docker socket.
+For this reason, the PostgreSQL, Grafana and Netdata ports listen only on `127.0.0.1` (this computer).
+To open them to other computers, set `BIND_ADDRESS=0.0.0.0` in `.env`. Do this only in a trusted network.
 
 ## Repository layout
 

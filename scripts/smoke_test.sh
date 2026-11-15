@@ -4,7 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Read .env like docker compose does: variables already set in the shell win.
-while IFS='=' read -r key value; do
+# Works with .env written on Windows (CRLF) or without a newline after the last line.
+while IFS='=' read -r key value || [[ -n $key ]]; do
+  value=${value%$'\r'}
   [[ $key =~ ^[A-Z_]+$ ]] && [ -z "${!key:-}" ] && export "$key=$value"
 done < .env
 
@@ -37,11 +39,14 @@ while IFS=$'\t' read -r title sql; do
   body=$(jq -n --arg sql "${sql//\$city/$cities}" \
     '{from: "now-30m", to: "now", queries: [{refId: "A", datasource: {uid: "apartments-pg"}, rawSql: $sql, format: "table"}]}')
   start=$(date +%s%N)
-  response=$(curl -s -u admin:admin -H 'Content-Type: application/json' -d "$body" "$GRAFANA/api/ds/query")
+  response=$(curl -s -w '\n%{http_code}' -u admin:admin -H 'Content-Type: application/json' -d "$body" "$GRAFANA/api/ds/query")
   ms=$(( ($(date +%s%N) - start) / 1000000 ))
-  error=$(echo "$response" | jq -r '.results.A.error // empty')
-  if [ -n "$error" ]; then
-    printf 'FAIL %6d ms  %s: %s\n' "$ms" "$title" "$error"; fail=1
+  # The last line is the HTTP status. A failed request can have no results.A at all.
+  code=${response##*$'\n'}
+  response=${response%$'\n'*}
+  error=$(echo "$response" | jq -r '.results.A.error // .message // empty' 2>/dev/null || echo "invalid JSON response")
+  if [ "$code" != 200 ] || [ -n "$error" ]; then
+    printf 'FAIL %6d ms  %s: HTTP %s %s\n' "$ms" "$title" "$code" "$error"; fail=1
   else
     printf 'OK   %6d ms  %s\n' "$ms" "$title"
   fi

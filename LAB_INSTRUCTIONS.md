@@ -49,7 +49,7 @@ If the archive has more months than 2024-06, the row counts in this document wil
 
 The `.env` file is not in the repository, because it holds the database password.
 Create `.env` in the root of the repository with this content.
-Replace `change-me` with your own password.
+Replace `change-me` with your own password. Use only letters and digits, because Netdata puts the password into a connection URL.
 
 ```bash
 # Time zone of the logs in all containers - set it to the server time zone
@@ -64,6 +64,8 @@ POSTGRES_PASSWORD=change-me
 POSTGRES_HOST_PORT=5433
 GRAFANA_HOST_PORT=3001
 NETDATA_HOST_PORT=19999
+# Host address for the ports above. 127.0.0.1 = this computer only, 0.0.0.0 = all networks
+BIND_ADDRESS=127.0.0.1
 
 # Worker
 HEALTH_INTERVAL_SECONDS=5
@@ -217,6 +219,14 @@ On such a drive, the database does not start.
 | Netdata | http://localhost:19999 | No login. You can skip the cloud sign-in window. |
 | PostgreSQL | `localhost:5433` | Database `apartments`, user `app`, password from `.env`. |
 | Worker logs | `logs/worker.log` | none |
+
+### Access from another computer
+
+The ports listen only on `127.0.0.1`, so only your computer can open the services.
+On Windows with WSL 2, the Windows browser can also open `localhost`.
+To open the services from another computer, for example a lab virtual machine, set `BIND_ADDRESS=0.0.0.0` in `.env`.
+Then run `docker compose up -d`.
+Do this only in a trusted network, because Grafana, Netdata and PostgreSQL use the simple lab passwords.
 
 ### Port already in use
 

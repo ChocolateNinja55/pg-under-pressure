@@ -11,7 +11,7 @@ services:
     # PostgreSQL writes log times in log_timezone, not in TZ.
     command: ["postgres", "-c", "log_timezone=${TZ:-Europe/Warsaw}"]
     ports:
-      - "${POSTGRES_HOST_PORT:-5433}:5432"
+      - "${BIND_ADDRESS:-127.0.0.1}:${POSTGRES_HOST_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -57,7 +57,7 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
     ports:
-      - "${GRAFANA_HOST_PORT:-3001}:3000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${GRAFANA_HOST_PORT:-3001}:3000"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana-data:/var/lib/grafana
@@ -75,7 +75,7 @@ services:
       TZ: ${TZ:-Europe/Warsaw}
       DISABLE_TELEMETRY: 1
     ports:
-      - "${NETDATA_HOST_PORT:-19999}:19999"
+      - "${BIND_ADDRESS:-127.0.0.1}:${NETDATA_HOST_PORT:-19999}:19999"
     cap_add:
       - SYS_PTRACE
       - SYS_ADMIN

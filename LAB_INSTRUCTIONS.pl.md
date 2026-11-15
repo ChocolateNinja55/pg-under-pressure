@@ -49,7 +49,8 @@ po 2024-06, liczby wierszy będą inne niż w tym dokumencie.
 ### Plik .env
 
 Pliku `.env` nie ma w repozytorium, bo zawiera hasło do bazy. Utwórz `.env` w głównym katalogu
-repozytorium z poniższą zawartością i zamień `change-me` na własne hasło.
+repozytorium z poniższą zawartością i zamień `change-me` na własne hasło. Użyj tylko liter i cyfr,
+bo Netdata wstawia hasło do adresu URL połączenia.
 
 ```bash
 # Time zone of the logs in all containers - set it to the server time zone
@@ -64,6 +65,8 @@ POSTGRES_PASSWORD=change-me
 POSTGRES_HOST_PORT=5433
 GRAFANA_HOST_PORT=3001
 NETDATA_HOST_PORT=19999
+# Host address for the ports above. 127.0.0.1 = this computer only, 0.0.0.0 = all networks
+BIND_ADDRESS=127.0.0.1
 
 # Worker
 HEALTH_INTERVAL_SECONDS=5
@@ -217,6 +220,14 @@ lub Docker Desktop) - baza w ogóle by nie wystartowała.
 | Netdata      | http://localhost:19999    | bez logowania (okno logowania do chmury można pominąć) |
 | PostgreSQL   | `localhost:5433`          | baza `apartments`, użytkownik `app`, hasło z `.env` |
 | Logi workera | `logs/worker.log`         | -                                          |
+
+### Dostęp z innego komputera
+
+Porty nasłuchują tylko na `127.0.0.1`, więc usługi otworzysz tylko na swoim komputerze
+(w Windows z WSL 2 działa też `localhost` w przeglądarce Windows). Aby otworzyć je z innego
+komputera (np. z maszyny wirtualnej w laboratorium), ustaw `BIND_ADDRESS=0.0.0.0` w `.env`
+i uruchom `docker compose up -d`. Rób to tylko w zaufanej sieci - Grafana, Netdata i PostgreSQL
+mają proste hasła laboratoryjne.
 
 ### Zajęty port?
 
