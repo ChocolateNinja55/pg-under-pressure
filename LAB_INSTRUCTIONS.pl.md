@@ -16,6 +16,7 @@ English version: [LAB_INSTRUCTIONS.md](LAB_INSTRUCTIONS.md).
 - [Migracje](#migracje)
 - [Zależności workera](#zależności-workera-poetry)
 - [Testy](#testy)
+- [Skrypty pomocnicze](#skrypty-pomocnicze)
 
 ## Zanim zaczniesz
 
@@ -41,7 +42,8 @@ Z Kaggle CLI (wymaga tokena API) kroki 2 i 3 to jedna komenda:
 kaggle datasets download -d krzysztofjamroz/apartment-prices-in-poland --unzip -p data/
 ```
 
-Worker ładuje każdy plik pasujący do `data/apartments_*.csv`. Jeśli archiwum ma miesiące
+Worker ładuje każdy plik o nazwie w rodzaju `apartments_pl_2023_08.csv` lub `apartments_rent_pl_2024_06.csv`.
+Pliki o innych nazwach (np. `apartments_pl_2023_08 (1).csv`) pomija z ostrzeżeniem w logu. Jeśli archiwum ma miesiące
 po 2024-06, liczby wierszy będą inne niż w tym dokumencie.
 
 ### Plik .env
@@ -272,6 +274,8 @@ Kolejność startu: `postgres` musi być zdrowy (`service_healthy`), dopiero wte
    - Gdy połączenie się zerwie lub baza nie odpowiada - log `DATABASE DOWN`.
    - Gdy baza wróci - log `DATABASE UP again ... after X s of downtime` i wpis do `downtime_events`.
    - Gdy sprawdzenie trwa dłużej niż `HEALTH_SLOW_MS` - log `Database is slow`.
+   - Gdy sprawdzenie trwa dłużej niż 5 s, PostgreSQL je przerywa (`statement_timeout`). Worker loguje
+     `Database is slow` i nie zapisuje awarii, bo serwer odpowiedział.
 
    Stałe połączenie jest celowe: przy awarii (np. OOM killer zabija proces bazy) PostgreSQL zrywa
    wszystkie połączenia, więc worker zauważy nawet awarię, po której baza wstanie przed kolejnym sprawdzeniem.
@@ -298,7 +302,7 @@ Jeśli worker się wyłączy (np. baza padnie w trakcie importu), Docker urucham
 
 ### Dashboard w Grafanie
 
-Dashboard „Apartments - database load” otwiera się jako strona startowa i odświeża co 30 s.
+Dashboard „Apartments - database load” otwiera się jako strona startowa i odświeża co 5 min.
 
 - **Górny rząd - stan bazy** (dane od workera): liczba ogłoszeń, czas ostatniego sprawdzenia,
   wykres czasu odpowiedzi, liczba aktywnych zapytań, lista awarii.
@@ -377,7 +381,7 @@ db query error: unexpected EOF
 failed to connect to `user=app database=apartments`: ... FATAL: the database system is in recovery mode (SQLSTATE 57P03)
 ```
 
-Przy następnym odświeżeniu (30 s) panele ładują się znowu - baza działa dalej, bo PostgreSQL sam się odtworzył.
+Przy następnym odświeżeniu (5 min) panele ładują się znowu - baza działa dalej, bo PostgreSQL sam się odtworzył.
 
 ## Zapytania obciążające bazę (analiza ręczna)
 
@@ -582,6 +586,31 @@ Test end-to-end sprawdza wszystkie usługi (baza, migracje, dane, worker, Grafan
 i wykonuje każde zapytanie dashboardu przez API Grafany, podając czas. Uruchom go raz
 na pełnym stacku i raz na stacku z limitami, żeby porównać wyniki.
 
+## Skrypty pomocnicze
+
+### Liczba wierszy
+
+```bash
+./scripts/count_records.sh
+```
+
+Skrypt pokazuje liczbę wierszy danych w każdym pliku `data/apartments_*.csv` oraz sumy dla
+sprzedaży i najmu. Wiersze, których `id` zaczyna się od `syn`, to wiersze syntetyczne - skrypt
+liczy je osobno od oryginalnych.
+
+### Czasy zapytań
+
+```bash
+./scripts/query_times.sh
+```
+
+Skrypt czyta log PostgreSQL i pokazuje czas każdego zapytania z dashboardu: ostatni czas,
+liczbę wykonań i najdłuższy czas. Pokazuje też zapytania, które liczą się w tej chwili.
+
+Skrypt wymaga działającego stacka i pliku `.env`. PostgreSQL zapisuje zapytanie w logu tylko wtedy,
+gdy trwa co najmniej 1 s, a ten próg (`log_min_duration_statement=1000`) ustawia tylko
+`docker-compose.limited.yml`. Na pełnym stacku skrypt nie pokaże czasów.
+
 ## Struktura projektu
 
 ```
@@ -603,6 +632,8 @@ grafana/provisioning/
   dashboards/apartments.json  dashboard
 netdata/go.d/                 konfiguracja kolektora PostgreSQL
 scripts/smoke_test.sh         test end-to-end
+scripts/count_records.sh      liczba wierszy w plikach CSV
+scripts/query_times.sh        czasy zapytań z dashboardu z logu PostgreSQL
 logs/                         logi workera (tworzone automatycznie)
 LAB_INSTRUCTIONS.md           ten dokument po angielsku
 LAB_INSTRUCTIONS.pl.md        ten dokument

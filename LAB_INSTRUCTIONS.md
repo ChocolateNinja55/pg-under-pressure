@@ -17,6 +17,7 @@ Polish version: [LAB_INSTRUCTIONS.pl.md](LAB_INSTRUCTIONS.pl.md).
 - [Migrations](#migrations)
 - [Worker dependencies](#worker-dependencies)
 - [Tests](#tests)
+- [Helper scripts](#helper-scripts)
 
 ## Before you start
 
@@ -40,7 +41,8 @@ If you use the Kaggle CLI with an API token, you can do steps 2 and 3 with one c
 kaggle datasets download -d krzysztofjamroz/apartment-prices-in-poland --unzip -p data/
 ```
 
-The worker loads every file that matches `data/apartments_*.csv`.
+The worker loads every file with a name such as `apartments_pl_2023_08.csv` or `apartments_rent_pl_2024_06.csv`.
+For other names, for example `apartments_pl_2023_08 (1).csv`, the worker logs a warning and skips the file.
 If the archive has more months than 2024-06, the row counts in this document will be different.
 
 ### Create the .env file
@@ -273,6 +275,7 @@ Start order: `postgres` must be healthy (`service_healthy`) before `worker`, `gr
    - If the connection breaks or the database does not answer, it logs `DATABASE DOWN`.
    - When the database comes back, it logs `DATABASE UP again ... after X s of downtime` and adds a row to `downtime_events`.
    - If a check takes more than `HEALTH_SLOW_MS`, it logs `Database is slow`.
+   - If a check takes more than 5 s, PostgreSQL cancels it (`statement_timeout`). The worker logs `Database is slow` and does not record an outage, because the server answered.
 
 The permanent connection has a purpose.
 When the OOM killer stops the database process, PostgreSQL closes all connections.
@@ -300,7 +303,7 @@ If the worker stops, for example because the database fails during the import, D
 
 ### Grafana dashboard
 
-The dashboard `Apartments - database load` is the home page. It refreshes every 30 s.
+The dashboard `Apartments - database load` is the home page. It refreshes every 5 min.
 
 - The top row shows the database status from the worker data: the number of listings, the time of the last check, a response time chart, the number of active queries and the list of outages.
 - The bottom row shows the heavy queries:
@@ -399,7 +402,7 @@ db query error: unexpected EOF
 failed to connect to `user=app database=apartments`: ... FATAL: the database system is in recovery mode (SQLSTATE 57P03)
 ```
 
-At the next refresh (30 s), the panels load again.
+At the next refresh (5 min), the panels load again.
 The database continues to work, because PostgreSQL recovered by itself.
 
 ## Heavy queries for manual analysis
@@ -605,6 +608,33 @@ The end-to-end test checks all services: the database, migrations, data, worker,
 It runs each dashboard query through the Grafana API and shows the time.
 Run it once on the full stack and once on the stack with limits, then compare the results.
 
+## Helper scripts
+
+### Row counts
+
+```bash
+./scripts/count_records.sh
+```
+
+The script shows the number of data rows in each `data/apartments_*.csv` file.
+It also shows the totals for sale and rent offers.
+Rows with an `id` that starts with `syn` are synthetic rows. The script counts them separately from the original rows.
+
+### Query times
+
+```bash
+./scripts/query_times.sh
+```
+
+The script reads the PostgreSQL log and shows the time of each dashboard query.
+For each panel, it shows the last time, the number of runs and the longest time.
+It also shows the queries that run at the moment.
+
+The script needs a running stack and the `.env` file.
+PostgreSQL writes only queries of 1 s or more to the log.
+Only `docker-compose.limited.yml` sets this limit (`log_min_duration_statement=1000`).
+On the full stack, the script shows no times.
+
 ## Project structure
 
 ```
@@ -626,6 +656,8 @@ grafana/provisioning/
   dashboards/apartments.json  dashboard
 netdata/go.d/                 PostgreSQL collector configuration
 scripts/smoke_test.sh         end-to-end test
+scripts/count_records.sh      row counts of the CSV files
+scripts/query_times.sh        dashboard query times from the PostgreSQL log
 logs/                         worker logs (created automatically)
 LAB_INSTRUCTIONS.md           this document
 ```

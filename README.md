@@ -72,7 +72,8 @@ The instructions include:
 - test scenarios and measured query times,
 - a real OOM incident, step by step,
 - the dashboard queries, ready for `EXPLAIN (ANALYZE, BUFFERS)`,
-- migrations, dependencies and tests.
+- migrations, dependencies and tests,
+- helper scripts for row counts and query times.
 
 ## Security
 
@@ -92,6 +93,8 @@ worker/                       Python worker: migrations, CSV import, health chec
 grafana/provisioning/         Grafana data source and dashboard
 netdata/go.d/                 Netdata PostgreSQL collector
 scripts/smoke_test.sh         end-to-end test
+scripts/count_records.sh      row counts of the CSV files
+scripts/query_times.sh        dashboard query times from the PostgreSQL log
 LAB_INSTRUCTIONS.md           full lab procedure
 LAB_INSTRUCTIONS.pl.md        full lab procedure in Polish
 ```

@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from app.loader import TABLE_COLUMNS, parse_file_name, transform_row
+from app.loader import TABLE_COLUMNS, data_files, parse_file_name, transform_row
 
 HEADER = (
     "id,city,type,squareMeters,rooms,floor,floorCount,buildYear,latitude,longitude,centreDistance,poiCount,"
@@ -27,6 +27,12 @@ def test_parse_rent_file_name():
 def test_parse_unknown_file_name():
     with pytest.raises(ValueError):
         parse_file_name("something.csv")
+
+
+def test_data_files_skips_unexpected_names(tmp_path):
+    for name in ["apartments_pl_2023_08.csv", "apartments_rent_pl_2024_06.csv", "apartments_pl_2023_08 (1).csv"]:
+        (tmp_path / name).write_text("")
+    assert [p.name for p in data_files(tmp_path)] == ["apartments_pl_2023_08.csv", "apartments_rent_pl_2024_06.csv"]
 
 
 def test_transform_row():

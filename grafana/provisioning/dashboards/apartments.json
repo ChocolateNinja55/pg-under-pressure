@@ -7,7 +7,7 @@
   "schemaVersion": 39,
   "version": 1,
   "editable": true,
-  "refresh": "30s",
+  "refresh": "5m",
   "time": { "from": "now-30m", "to": "now" },
   "templating": {
     "list": [
@@ -136,7 +136,7 @@
     },
     {
       "type": "row",
-      "title": "Heavy analytical queries (refresh every 30 s)",
+      "title": "Heavy analytical queries (refresh every 5 min)",
       "collapsed": false,
       "gridPos": { "h": 1, "w": 24, "x": 0, "y": 15 },
       "id": 101,

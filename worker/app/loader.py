@@ -84,8 +84,19 @@ def load_file(conn: psycopg.Connection, path: Path) -> int:
     return count
 
 
+def data_files(data_dir: Path) -> list[Path]:
+    """CSV files with a name that parse_file_name accepts. Other names are skipped with a warning."""
+    files = []
+    for path in sorted(data_dir.glob("apartments_*.csv")):
+        if FILE_PATTERN.search(path.name):
+            files.append(path)
+        else:
+            log.warning("Skipping %s: unexpected file name", path.name)
+    return files
+
+
 def load_all(conn: psycopg.Connection, data_dir: Path) -> None:
-    files = sorted(data_dir.glob("apartments_*.csv"))
+    files = data_files(data_dir)
     if not files:
         log.warning("No CSV files found in %s", data_dir)
         return
