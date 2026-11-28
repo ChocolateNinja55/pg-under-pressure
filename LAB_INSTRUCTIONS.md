@@ -18,6 +18,7 @@ Polish version: [LAB_INSTRUCTIONS.pl.md](LAB_INSTRUCTIONS.pl.md).
 - [Worker dependencies](#worker-dependencies)
 - [Tests](#tests)
 - [Helper scripts](#helper-scripts)
+- [Load test](#load-test)
 
 ## Before you start
 
@@ -99,7 +100,7 @@ To follow the progress, read the worker logs:
 docker compose logs -f worker
 ```
 
-When the log shows `Data ready: 266415 listings from 19 files`, the data is in the database.
+When the log shows `Data ready: 1000000 listings from 19 files`, the data is in the database.
 Open Grafana and write down the query times. These times are your baseline.
 
 ### Step 2. Start the stack with limits
@@ -342,7 +343,7 @@ You can see the effect of the limits in three places:
 - Netdata shows CPU use against the limit and memory use, in the section for the `apartments-postgres-1` container.
 - The worker logs show outages and slow checks.
 
-Measured times of the heaviest panel (laptop with 8 cores and 16 GB):
+Measured times of the heaviest panel (laptop with 8 cores and 16 GB, on the original 266,415 rows):
 
 | Mode | Time | Result |
 |------|------|--------|
@@ -453,7 +454,8 @@ What to look for in the `EXPLAIN ANALYZE` output:
 | `Workers Launched: N` | The number of parallel processes (`max_parallel_workers_per_gather`). |
 | `Buffers: shared hit / read` | Pages from the cache (`shared_buffers`) and pages from disk. |
 
-Measured times (full stack, laptop with 8 cores and 16 GB, default PostgreSQL parameters):
+Measured times (full stack, laptop with 8 cores and 16 GB, default PostgreSQL parameters, on the original 266,415 rows).
+On 1,000,000 rows with the `.env` of the lab (4 CPU, 2 GB), query 3 takes about 17 s and query 4 about 92 s:
 
 | # | Panel | `Execution Time` | Main load on the database |
 |---|-------|------------------|---------------------------|
@@ -529,7 +531,7 @@ ORDER BY 2 DESC;
 ### 4. Offers within about 200 m (geographic self join)
 
 This is the heaviest query.
-For each offer (about 21,500), the database reads all offers from the same city through the index and calculates the distance.
+For each offer (about 80,700 on 1,000,000 rows), the database reads all offers from the same city through the index and calculates the distance.
 The condition on the coordinates does not use the index.
 
 ```sql
@@ -645,6 +647,34 @@ PostgreSQL writes only queries of 1 s or more to the log.
 Only `docker-compose.limited.yml` sets this limit (`log_min_duration_statement=1000`).
 On the full stack, the script shows no times.
 
+## Load test
+
+The scripts in `bench/` lower the CPU or the memory limit of the database step by step.
+At each step, they run the six heavy queries and record the time, the timeout or the OOM kill of each query.
+The results go to CSV files, one file for each series. A second script draws two charts for each series.
+The full description is in [bench/README.md](bench/README.md).
+
+```bash
+cd bench && poetry install && cd ..
+./bench/run_report.sh                          # the series of bench/series/lab_report.conf
+TIMEOUTS=10 ./bench/run_report.sh              # a quick check with one short timeout
+```
+
+Each run writes into a new folder `results/<date>_<time>/`. The folder also gets the log of the run and a copy of the series file.
+A full run of `lab_report.conf` takes about 2 to 3 hours. To keep it running after you close the terminal, start it in `tmux`:
+
+```bash
+tmux new-session -s loadtest "./bench/run_report.sh; exec bash"
+```
+
+Stop the worker before a run (`docker compose stop worker`). Its health checks add load to the database.
+
+Results of a short check (1,000,000 rows, `.env` of the lab, 2 CPU, timeout 10 s):
+
+- Query 03 has the first OOM kill at 192 MB. At 96 MB, every query has an OOM kill.
+- Near the limit, the result changes from run to run: query 03 had an OOM kill at 192 MB, but a timeout at 160 MB.
+- The OOM kills start at a high limit because `shared_buffers=512MB` does not fit into the memory limit of the container.
+
 ## Project structure
 
 ```
@@ -668,6 +698,8 @@ netdata/go.d/                 PostgreSQL collector configuration
 scripts/smoke_test.sh         end-to-end test
 scripts/count_records.sh      row counts of the CSV files
 scripts/query_times.sh        dashboard query times from the PostgreSQL log
+bench/                        load test: lowers the limits, times the queries, draws charts
+results/                      results of the load test, not in the repository
 logs/                         worker logs (created automatically)
 LAB_INSTRUCTIONS.md           this document
 ```
