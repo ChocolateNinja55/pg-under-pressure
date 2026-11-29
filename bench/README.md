@@ -66,7 +66,7 @@ Each run writes into a new folder `results/<date>_<time>/`. The folder gets:
 | File | Content |
 |------|---------|
 | `<name>.csv` | the results of one series |
-| `<name>_map.png`, `<name>_times.png` | the charts |
+| `en/`, `pl/` | the charts, one folder per language: `<name>_map.png` and `<name>_times.png` |
 | `run.log` | the full output of the run |
 | `status.txt` | one line with the current state: working, finished or interrupted, and where |
 | `series.conf` | a copy of the series file |
@@ -95,24 +95,57 @@ To see the current state from another terminal, read `status.txt`:
 watch -n 10 cat results/<folder>/status.txt
 ```
 
+To run only some series of a file, give their names in `ONLY`. A merge line runs only if its name is in `ONLY`.
+
+```bash
+ONLY=cpu_lowered_memory_192mb,cpu_lowered_memory_128mb ./run_report.sh
+```
+
 ## Draw the charts
 
 ```bash
 poetry run python plot_results.py                          # asks for the folder and the series
 poetry run python plot_results.py --yes --in results/2026-11-28_1530
+poetry run python plot_results.py --yes --in results/2026-11-28_1530 --lang both
 ```
 
-For each series, the script writes two charts next to the CSV file:
+The script reads only the CSV files, so you can draw the charts again at any time without a new measurement.
+`--lang` sets the language of the chart text: `en` (default), `pl` or `both`.
+Each language has its own folder next to the CSV files: `en/` and `pl/`. The file names are the same in both folders.
+
+For each series and language, the script writes two charts into the folder of the language:
 
 | File | Content |
 |------|---------|
 | `<name>_map.png` | One cell per query and step, colored by the result: ok (with the time), slower than the shortest timeout, timeout, OOM, skipped. The lightest query is at the top. |
 | `<name>_times.png` | The time of each query per step. Each timeout is a dashed line. An OOM kill is a cross on the line of its query. |
 
+## Merge series for an overview
+
+`merge_series.py` merges the CSV files of several series into one new series. Then you draw it like any other series.
+Use it to add a few new points to an older series without a new measurement of the old points.
+
+```bash
+poetry run python merge_series.py --out results/new/memory_and_cpu_overview.csv \
+  results/old/memory_and_cpu_lowered.csv results/new/memory_and_cpu_crossed.csv
+poetry run python plot_results.py --yes --lang both --in results/new
+```
+
+The file name of `--out` is the name of the new series. The script does not overwrite an existing file.
+The steps are sorted from the highest memory limit to the lowest, then from the highest CPU limit.
+If two files have the same memory and CPU pair, the rows of the later file win.
+
+In a series file, a line `merge <name> <series>,<series>` does the same after all series ran.
+The series names refer to the CSV files of the same run.
+`series/lab_report.conf` uses it: `memory_and_cpu_crossed` measures 192 MB / 0.25 CPU and 128 MB / 0.5 CPU.
+With the points 192 MB / 0.5 CPU and 128 MB / 0.25 CPU of `memory_and_cpu_lowered`, they make a 2 x 2 grid.
+The grid shows which of the two limits causes the failures. `memory_and_cpu_overview` holds all eight points.
+
 ## Add or change a query
 
 Put a `.sql` file into `queries/`. The file name gives the order and the short name, for example `07_my_query.sql`.
 If the first line is a comment, the charts use it as the label: `-- Average price by city`.
+A second comment line `-- pl: ...` gives the label of the Polish charts: `-- pl: Średnia cena wg miasta`.
 
 ## Tests
 

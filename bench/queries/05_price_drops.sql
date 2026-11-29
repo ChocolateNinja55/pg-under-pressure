@@ -1,4 +1,5 @@
 -- Biggest price drops of the same listing (lag window function)
+-- pl: Największe spadki ceny tego samego ogłoszenia (funkcja okna lag)
 SELECT city, to_char(snapshot_month, 'YYYY-MM') AS month, rooms, square_meters AS "m²",
   previous_price AS "previous price", price, round(100.0 * (price - previous_price) / previous_price, 1) AS "change %"
 FROM (

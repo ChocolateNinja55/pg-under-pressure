@@ -1,4 +1,5 @@
 -- Rental yield by city (sale and rent medians)
+-- pl: Rentowność najmu wg miasta (mediany sprzedaży i najmu)
 WITH sale AS (
   SELECT city, rooms, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS price
   FROM listings WHERE offer_type = 'sale' GROUP BY 1, 2

@@ -93,8 +93,9 @@ Each run of the wrapper writes into a new folder `results/<date>_<time>/`:
 | File | Content |
 |------|---------|
 | `<name>.csv` | one row per query, step and timeout |
-| `<name>_map.png` | one cell per query and step, colored by the result |
-| `<name>_times.png` | the time of each query per step, one dashed line per timeout |
+| `en/<name>_map.png` | one cell per query and step, colored by the result |
+| `en/<name>_times.png` | the time of each query per step, one dashed line per timeout |
+| `pl/` | the same charts with Polish text, if `--lang pl` or `--lang both` was given |
 | `run.log` | the full output |
 | `status.txt` | the current state |
 | `series.conf` | a copy of the series file |
@@ -112,6 +113,7 @@ timeout_s,series,lowered,step,cpus,memory_mb,query,status,seconds,restarts,note,
 - On the time chart, the line of a query connects its `ok` and `oom` points. A timeout is a triangle on the timeout line. Skipped steps have a grey background.
 - The labels of the queries come from the comment on the first line of each SQL file.
 - The titles are full sentences, for example "Memory limit lowered from 512 to 96 MB, CPU fixed at 2 cores".
+- The chart text is in English or in Polish (`--lang`). A Polish query label comes from a `-- pl:` comment line.
 
 ## Series of the lab report
 
@@ -123,7 +125,16 @@ timeout_s,series,lowered,step,cpus,memory_mb,query,status,seconds,restarts,note,
 | `cpu_lowered_high_range_memory_512mb` | 2 to 0.5 CPU | 60, 120, 180 | the heavy queries cross the timeouts |
 | `cpu_lowered_low_range_memory_512mb` | 0.5 to 0.05 CPU, without query 04 | 60 | the light queries slow down |
 | `cpu_lowered_memory_256mb` | 2 to 0.25 CPU | 60, 120, 180 | OOM depends on memory, timeouts depend on CPU |
+| `cpu_lowered_memory_192mb` | 2 to 0.1 CPU | 60, 120, 180 | the CPU effect close to the OOM limit of the memory |
+| `cpu_lowered_memory_128mb` | 2 to 0.1 CPU | 60, 120, 180 | the CPU effect where some queries already have OOM kills |
 | `memory_and_cpu_lowered` | 512 MB / 2 CPU to 96 MB / 0.1 CPU | 60 | an overview |
+| `memory_and_cpu_crossed` | 192 MB / 0.25 CPU and 128 MB / 0.5 CPU | 60 | the CPU limits of two overview points, swapped |
+| `memory_and_cpu_overview` | merge of the two series above, 8 points | 60 | a 2 x 2 grid of memory and CPU inside the overview |
+
+`memory_and_cpu_crossed` adds 192 MB / 0.25 CPU and 128 MB / 0.5 CPU.
+The line `merge memory_and_cpu_overview ...` runs `bench/merge_series.py`, which joins them with `memory_and_cpu_lowered` into one overview series.
+`merge_series.py` also runs alone, so new points can join an older run without a new measurement of the old points.
+The four points 192 or 128 MB and 0.5 or 0.25 CPU show which limit causes the failures.
 
 ## Measurements that shaped the ranges
 

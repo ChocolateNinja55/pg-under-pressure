@@ -117,6 +117,16 @@ class Query:
         first = self.sql.lstrip().splitlines()[0] if self.sql.strip() else ""
         return first.removeprefix("--").strip() if first.startswith("--") else self.name
 
+    def label_in(self, lang: str) -> str:
+        """The label in another language, from a leading comment like `-- pl: ...`, else the first label."""
+        for line in self.sql.lstrip().splitlines():
+            if not line.startswith("--"):
+                break
+            key, _, text = line.removeprefix("--").strip().partition(":")
+            if key == lang and text.strip():
+                return text.strip()
+        return self.label
+
 
 @dataclass
 class Row:

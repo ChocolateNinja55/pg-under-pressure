@@ -1,4 +1,5 @@
 -- Listings within about 200 m (geographic self join)
+-- pl: Ogłoszenia w promieniu ok. 200 m (geograficzny self join)
 SELECT a.city, round(count(*)::numeric / count(DISTINCT a.id), 1) AS "avg neighbours"
 FROM listings a
 JOIN listings b
