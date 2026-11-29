@@ -78,6 +78,17 @@ def test_query_label():
     assert Query("02_b", "SELECT 1").label == "02_b"
 
 
+# What:  a SQL file with an English and a Polish comment, one with a colon in the English label, one without comments.
+# Green: the Polish chart label comes from `-- pl:`, and the English label is the fallback.
+# Red:   Query.label_in; Polish charts show English labels, or the English label is read as a language key.
+def test_query_label_in():
+    sql = "-- Median price\n-- pl: Mediana ceny\nSELECT 1"
+    assert Query("01_a", sql).label_in("pl") == "Mediana ceny"
+    assert Query("01_a", sql).label == "Median price"
+    assert Query("02_b", "-- Note: price\nSELECT 1").label_in("pl") == "Note: price"
+    assert Query("03_c", "SELECT 1 -- pl: no").label_in("pl") == "03_c"
+
+
 # What:  default steps from PG_MEMORY=2048 and PG_CPUS=4 of the lab .env.
 # Green: the defaults start at the .env value and halve, so nobody needs the lab values to run the script.
 # Red:   default_steps or DEFAULT_FRACTIONS.

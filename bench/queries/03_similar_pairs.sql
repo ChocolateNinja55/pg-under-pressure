@@ -1,4 +1,5 @@
 -- Similar listing pairs (self join)
+-- pl: Pary podobnych ogłoszeń (self join)
 SELECT a.city,
   count(*) AS "similar pairs",
   round(avg(abs(a.price - b.price))) AS "avg price gap"
