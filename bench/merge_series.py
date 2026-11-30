@@ -13,6 +13,15 @@ from pathlib import Path
 from load_test import CSV_COLUMNS
 
 
+def kind_of(pairs: list[tuple[int, float]]) -> str:
+    """What changes in the merged steps: one CPU value means memory, one memory value means CPU."""
+    if len({cpus for _, cpus in pairs}) == 1:
+        return "memory"
+    if len({memory for memory, _ in pairs}) == 1:
+        return "cpu"
+    return "both"
+
+
 def merge_rows(row_lists: list[list[dict]], name: str) -> list[dict]:
     pairs: dict[tuple[int, float], list[dict]] = {}
     for rows in row_lists:
@@ -20,8 +29,7 @@ def merge_rows(row_lists: list[list[dict]], name: str) -> list[dict]:
         for row in rows:
             by_pair.setdefault((int(row["memory_mb"]), float(row["cpus"])), []).append(row)
         pairs.update(by_pair)
-    kinds = {row["lowered"] for rows in pairs.values() for row in rows}
-    lowered = kinds.pop() if len(kinds) == 1 else "both"
+    lowered = kind_of(list(pairs))
     return [{**row, "series": name, "step": str(step), "lowered": lowered}
             for step, pair in enumerate(sorted(pairs, reverse=True), start=1) for row in pairs[pair]]
 

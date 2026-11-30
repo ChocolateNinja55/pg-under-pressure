@@ -20,13 +20,21 @@ def test_merge_rows_sorts_pairs():
     assert {r["series"] for r in merged} == {"overview"}
 
 
-# What:  the same memory and CPU pair in two files, with a different status; series of different kinds.
-# Green: the later file wins for a duplicate pair, and mixed kinds become "both".
-# Red:   merge_rows; an old result hides a new measurement, or the chart picks the wrong axis label.
-def test_merge_rows_later_file_wins_and_mixed_kind():
+# What:  the same memory and CPU pair in two files, with a different status.
+# Green: the later file wins for a duplicate pair.
+# Red:   merge_rows; an old result hides a new measurement.
+def test_merge_rows_later_file_wins():
     merged = merge_rows([[row(192, 0.5, status="oom")], [row(192, 0.5, status="ok")]], "x")
     assert [r["status"] for r in merged] == ["ok"]
-    mixed = merge_rows([[row(512, 2, lowered="memory")], [row(512, 1, lowered="cpu")]], "x")
-    assert {r["lowered"] for r in mixed} == {"both"}
-    same = merge_rows([[row(512, 2, lowered="memory")], [row(256, 2, lowered="memory")]], "x")
-    assert {r["lowered"] for r in same} == {"memory"}
+
+
+# What:  merges where only memory, only CPU, or both limits change, including two memory series at different CPU.
+# Green: the kind comes from the limit pairs, not from the lowered column, so the chart title and axis fit the steps.
+# Red:   merge_rows or kind_of; the chart says "CPU fixed" while the CPU changes, or shows repeated axis labels.
+def test_merge_rows_kind_from_pairs():
+    def kind(*files):
+        return {r["lowered"] for r in merge_rows(list(files), "x")}
+    assert kind([row(512, 2, lowered="memory")], [row(256, 2, lowered="memory")]) == {"memory"}
+    assert kind([row(512, 2, lowered="cpu")], [row(512, 1, lowered="cpu")]) == {"cpu"}
+    assert kind([row(512, 2, lowered="memory")], [row(512, 1, lowered="cpu")]) == {"cpu"}
+    assert kind([row(512, 2, lowered="memory")], [row(256, 1, lowered="memory")]) == {"both"}
