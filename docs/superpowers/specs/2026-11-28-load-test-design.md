@@ -21,7 +21,7 @@ The repository is public, so the code holds no values of one lab. Anybody can ru
 
 ## Non-goals
 
-- No statistics in the scripts. The user analyzes the CSV files.
+- No statistics in the scripts. The analysis of the CSV files happens outside them.
 - No change to the data and no data generator.
 - No Grafana, no Netdata, no worker during a run.
 - No tuning of PostgreSQL to the limit. `shared_buffers`, `work_mem`, `shm_size` and the parallel workers come from `.env`.
@@ -39,11 +39,11 @@ The repository is public, so the code holds no values of one lab. Anybody can ru
 | What is a point | a data size, or a limit value | A limit value. All queries run on the full data. |
 | How to change a limit | edit `.env`, `docker update`, or an environment variable for `docker compose` | The environment variable. If the script stops halfway, `.env` stays unchanged. |
 | Database client | `psql` through `subprocess`, or `psycopg` 3 | `psycopg` 3. Errors come as exceptions (`QueryCanceled`, `OperationalError`). |
-| Terminal input | `input()`, or `questionary` with `rich` | `questionary` and `rich`. The user prefers the look. |
+| Terminal input | `input()`, or `questionary` with `rich` | `questionary` and `rich`. Lists, check boxes and tables are easier to read than plain prompts. |
 | PostgreSQL parameters | fixed from `.env`, or scaled with the limit | Fixed. The task limits the container only. |
 | What one run measures | a fixed set of seven series, or one series | One series. A configuration file lists the series, and a bash wrapper runs them in a loop. |
 | Steps | geometric from a minimum and a maximum, or a list | A list. The axes of the charts show round, readable values. |
-| Results | one table, or one file for each series | One file for each series. The user compares the charts in a Word document. |
+| Results | one table, or one file for each series | One file for each series. Each series has its own charts, which go into a report one by one. |
 | Main chart | time lines, or a map of results | Both. The map shows the dependency of the report best: failures collect where the query is heavy and the limit is low. |
 
 ## Series
@@ -57,6 +57,7 @@ A series lowers one resource step by step. The other resource stays fixed.
 | `both` | memory and CPU together, in pairs | nothing |
 
 Without flags, the defaults come from `.env`: the fixed value is `PG_CPUS` or `PG_MEMORY`, and the steps are 1, 1/2, 1/4, 1/8 and 1/16 of it.
+If `.env` has no such value, the defaults of `docker-compose.limited.yml` apply: 0.2 CPU and 128 MB.
 
 ## One step
 
@@ -77,14 +78,22 @@ Without flags, the defaults come from `.env`: the fixed value is `PG_CPUS` or `P
 
 ## Stop rule
 
-If every query of a step ends with `oom`, `timeout` or `start_failed`, the series stops.
-The lower steps go into the CSV file with the status `skipped` and a note that the lower limits will also fail.
+If every query of a step ends with `oom`, `timeout` or `start_failed`, the step failed.
+Each later step where neither limit is higher than in a failed step goes into the CSV file with the status `skipped` and a note that the lower limits will also fail.
+A later step with one higher limit still runs. This matters in a series of pairs, for example 192 MB / 0.25 CPU, then 128 MB / 0.5 CPU.
 
 ## Several timeouts
 
 The timeouts are the response times that the user accepts, for example `60,120,180`.
 The first timeout runs every query. Each longer timeout runs again only the queries with `timeout` and the skipped steps.
-The `ok` and `oom` results are copied, because a longer timeout does not change them.
+The other results (`ok`, `oom`, `start_failed` and `error`) are copied, because a longer timeout does not change them.
+
+## End of a run
+
+At the end, and after Ctrl+C, the script starts `postgres` with the limits from `.env` again.
+If the database is not ready after one start timeout, the script waits one more start timeout, because crash recovery after an OOM kill takes time.
+If it still does not come back, the script writes `restore_failed` to `status.txt` and ends with the exit code 1.
+After Ctrl+C, the exit code is 130, and `run_report.sh` starts no further series.
 
 ## Output
 
@@ -97,7 +106,7 @@ Each run of the wrapper writes into a new folder `results/<date>_<time>/`:
 | `en/<name>_times.png` | the time of each query per step, one dashed line per timeout |
 | `pl/` | the same charts with Polish text, if `--lang pl` or `--lang both` was given |
 | `run.log` | the full output |
-| `status.txt` | the current state |
+| `status.txt` | the current state: working, finished, interrupted or restore_failed |
 | `series.conf` | a copy of the series file |
 
 CSV columns:
@@ -110,7 +119,7 @@ timeout_s,series,lowered,step,cpus,memory_mb,query,status,seconds,restarts,note,
 
 - The map orders the queries from the lightest to the heaviest, measured at the first step. The failures form a step in the bottom right corner.
 - A map cell shows the time of the longest timeout that ran the query. A query that finished above the shortest timeout is yellow.
-- On the time chart, the line of a query connects its `ok` and `oom` points. A timeout is a triangle on the timeout line. Skipped steps have a grey background.
+- On the time chart, the line of a query connects its `ok` and `oom` points. A timeout is a triangle on the timeout line. Skipped steps have a grey background. A failed start is a square at 0 s, off the line.
 - The labels of the queries come from the comment on the first line of each SQL file.
 - The titles are full sentences, for example "Memory limit lowered from 512 to 96 MB, CPU fixed at 2 cores".
 - The chart text is in English or in Polish (`--lang`). A Polish query label comes from a `-- pl:` comment line.

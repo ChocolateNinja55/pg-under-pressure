@@ -7,6 +7,7 @@ The results go to CSV files. A second script draws charts from them.
 The scripts never edit `.env` and never change the data.
 At each step, they recreate the `postgres` container of `docker-compose.limited.yml` with new limits.
 At the end, they recreate it with the values from `.env`.
+After a run, the `postgres` container comes from `docker-compose.limited.yml`, also if the full stack of `docker-compose.yml` ran before.
 
 ## Requirements
 
@@ -14,6 +15,7 @@ At the end, they recreate it with the values from `.env`.
 - Python 3.12 and Poetry.
 - The data volume with the `listings` table. Start `docker-compose.yml` once to load the data (see the main README).
 - The `.env` file in the repository root.
+- A stopped worker: `docker compose stop worker`. Its health checks add load to the database. Start it again after the test.
 
 Install the dependencies:
 
@@ -43,13 +45,16 @@ poetry run python load_test.py --yes --lower memory --fixed-cpus 2 \
 ```
 
 Without flags, the defaults come from `.env`: the fixed value is `PG_CPUS` or `PG_MEMORY`, and the steps are 1, 1/2, 1/4, 1/8 and 1/16 of it.
+If `.env` has no `PG_CPUS` or `PG_MEMORY`, the script uses the defaults of `docker-compose.limited.yml`: 0.2 CPU and 128 MB.
+The timeouts, `--start-timeout` and `--heartbeat` must be above 0.
 Run `poetry run python load_test.py --help` for all flags.
 
 What the script does with the results:
 
 - It writes one row per query, step and timeout to `<out>/<name>.csv`.
-- If every query of a step ends with an OOM kill, a timeout or a failed start, the script skips the lower steps. They get the status `skipped`.
-- With several timeouts, each longer timeout runs again only the queries that timed out. The other results are copied.
+- If every query of a step ends with an OOM kill, a timeout or a failed start, the script skips each later step where neither limit is higher. These steps get the status `skipped`. A later step with one higher limit still runs, for example 128 MB / 0.5 CPU after 192 MB / 0.25 CPU.
+- With several timeouts, each longer timeout runs again only the queries that timed out and the skipped steps. The other results are copied.
+- At the end, the script starts `postgres` with the limits from `.env` again. If the database does not come back, the script says so, writes `restore_failed` to `status.txt` and ends with the exit code 1.
 
 ## Measure several series
 
@@ -68,7 +73,7 @@ Each run writes into a new folder `results/<date>_<time>/`. The folder gets:
 | `<name>.csv` | the results of one series |
 | `en/`, `pl/` | the charts, one folder per language: `<name>_map.png` and `<name>_times.png` |
 | `run.log` | the full output of the run |
-| `status.txt` | one line with the current state: working, finished or interrupted, and where |
+| `status.txt` | one line with the current state (working, finished, interrupted or restore_failed) and where |
 | `series.conf` | a copy of the series file |
 | `failed.txt` | the series that failed, only if one failed |
 
@@ -83,6 +88,7 @@ tmux new-session -s loadtest "./bench/run_report.sh; exec bash"
 ```
 
 Press `Ctrl+b`, then `d`, to leave the session. Run `tmux attach -t loadtest` to come back.
+Press `Ctrl+c` in the session to stop the run. The script restores the `.env` limits, writes `interrupted` to `status.txt` and starts no further series.
 
 ### Progress
 
@@ -95,10 +101,12 @@ To see the current state from another terminal, read `status.txt`:
 watch -n 10 cat results/<folder>/status.txt
 ```
 
-To run only some series of a file, give their names in `ONLY`. A merge line runs only if its name is in `ONLY`.
+To run only some series of a file, give their names in `ONLY`.
+A merge line runs only if its name is in `ONLY`. Its series must also be in `ONLY`, because the merge reads their CSV files from the same run.
 
 ```bash
-ONLY=cpu_lowered_memory_192mb,cpu_lowered_memory_128mb ./run_report.sh
+ONLY=cpu_lowered_memory_192mb,cpu_lowered_memory_128mb ./bench/run_report.sh
+CHART_LANG=both ./bench/run_report.sh       # charts in English and Polish
 ```
 
 ## Draw the charts
@@ -118,7 +126,7 @@ For each series and language, the script writes two charts into the folder of th
 | File | Content |
 |------|---------|
 | `<name>_map.png` | One cell per query and step, colored by the result: ok (with the time), slower than the shortest timeout, timeout, OOM, skipped. The lightest query is at the top. |
-| `<name>_times.png` | The time of each query per step. Each timeout is a dashed line. An OOM kill is a cross on the line of its query. |
+| `<name>_times.png` | The time of each query per step. Each timeout is a dashed line and a triangle. An OOM kill is a cross on the line of its query. A failed start is a square at 0 s, off the line. |
 
 ## Merge series for an overview
 
@@ -134,6 +142,7 @@ poetry run python plot_results.py --yes --lang both --in results/new
 The file name of `--out` is the name of the new series. The script does not overwrite an existing file.
 The steps are sorted from the highest memory limit to the lowest, then from the highest CPU limit.
 If two files have the same memory and CPU pair, the rows of the later file win.
+The kind of the new series comes from the pairs: one CPU value gives a memory series, one memory value gives a CPU series, other pairs give a series of pairs.
 
 In a series file, a line `merge <name> <series>,<series>` does the same after all series ran.
 The series names refer to the CSV files of the same run.

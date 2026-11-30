@@ -651,16 +651,19 @@ On the full stack, the script shows no times.
 
 The scripts in `bench/` lower the CPU or the memory limit of the database step by step.
 At each step, they run the six heavy queries and record the time, the timeout or the OOM kill of each query.
-The results go to CSV files, one file for each series. A second script draws two charts for each series.
+The results go to CSV files, one file for each series. A second script draws two charts for each series: a map of the results and a time chart.
 The full description is in [bench/README.md](bench/README.md).
 
 ```bash
 cd bench && poetry install && cd ..
 ./bench/run_report.sh                          # the series of bench/series/lab_report.conf
+CHART_LANG=both ./bench/run_report.sh          # charts in English and Polish
+ONLY=cpu_lowered_memory_192mb ./bench/run_report.sh   # only one series of the file
 TIMEOUTS=10 ./bench/run_report.sh              # a quick check with one short timeout
 ```
 
-Each run writes into a new folder `results/<date>_<time>/`. The folder also gets the log of the run and a copy of the series file.
+Each run writes into a new folder `results/<date>_<time>/`. The charts go into `en/` and `pl/`. The folder also gets the log of the run and a copy of the series file.
+To draw the charts again from the CSV files, without a new measurement, run `poetry run python plot_results.py` in `bench/`.
 A full run of `lab_report.conf` takes about 2 to 3 hours. To keep it running after you close the terminal, start it in `tmux`:
 
 ```bash
@@ -669,10 +672,13 @@ tmux new-session -s loadtest "./bench/run_report.sh; exec bash"
 
 Stop the worker before a run (`docker compose stop worker`). Its health checks add load to the database.
 
-Results of a short check (1,000,000 rows, `.env` of the lab, 2 CPU, timeout 10 s):
+Results of a full run (1,000,000 rows, `.env` of the lab):
 
-- Query 03 has the first OOM kill at 192 MB. At 96 MB, every query has an OOM kill.
-- Near the limit, the result changes from run to run: query 03 had an OOM kill at 192 MB, but a timeout at 160 MB.
+- Memory lowered at 2 CPU: query 04 takes 90 to 106 s from 512 to 160 MB. At 128 MB, queries 02, 03 and 04 have OOM kills. At 96 MB, every query has an OOM kill.
+- CPU lowered at 512 MB: query 04 takes about 90 s at 2 to 1 CPU and 151 s at 0.5 CPU. The light queries take about 1 s at 0.5 CPU and 11 to 14 s at 0.05 CPU. Query 03 crosses 60 s at 0.2 CPU.
+- CPU lowered at 256 MB: query 04 takes 82 s at 2 CPU, 151 s at 0.5 CPU and more than 180 s at 0.25 CPU.
+- The grid of 192 or 128 MB and 0.5 or 0.25 CPU: the memory limit decides the OOM kills, the CPU limit only makes the queries slower. At 192 MB, 4 queries finish at both CPU limits, about two times slower at 0.25 CPU.
+- Near the limit, the result changes from run to run: query 03 had an OOM kill at 192 MB, but finished at 160 MB.
 - The OOM kills start at a high limit because `shared_buffers=512MB` does not fit into the memory limit of the container.
 
 ## Project structure
