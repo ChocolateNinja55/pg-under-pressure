@@ -18,6 +18,7 @@ Polish version: [LAB_INSTRUCTIONS.pl.md](LAB_INSTRUCTIONS.pl.md).
 - [Worker dependencies](#worker-dependencies)
 - [Tests](#tests)
 - [Helper scripts](#helper-scripts)
+- [Load test](#load-test)
 
 ## Before you start
 
@@ -99,7 +100,7 @@ To follow the progress, read the worker logs:
 docker compose logs -f worker
 ```
 
-When the log shows `Data ready: 266415 listings from 19 files`, the data is in the database.
+When the log shows `Data ready: 1000000 listings from 19 files`, the data is in the database.
 Open Grafana and write down the query times. These times are your baseline.
 
 ### Step 2. Start the stack with limits
@@ -342,7 +343,7 @@ You can see the effect of the limits in three places:
 - Netdata shows CPU use against the limit and memory use, in the section for the `apartments-postgres-1` container.
 - The worker logs show outages and slow checks.
 
-Measured times of the heaviest panel (laptop with 8 cores and 16 GB):
+Measured times of the heaviest panel (laptop with 8 cores and 16 GB, on the original 266,415 rows):
 
 | Mode | Time | Result |
 |------|------|--------|
@@ -453,7 +454,8 @@ What to look for in the `EXPLAIN ANALYZE` output:
 | `Workers Launched: N` | The number of parallel processes (`max_parallel_workers_per_gather`). |
 | `Buffers: shared hit / read` | Pages from the cache (`shared_buffers`) and pages from disk. |
 
-Measured times (full stack, laptop with 8 cores and 16 GB, default PostgreSQL parameters):
+Measured times (full stack, laptop with 8 cores and 16 GB, default PostgreSQL parameters, on the original 266,415 rows).
+On 1,000,000 rows with the `.env` of the lab (4 CPU, 2 GB), query 3 takes about 17 s and query 4 about 92 s:
 
 | # | Panel | `Execution Time` | Main load on the database |
 |---|-------|------------------|---------------------------|
@@ -529,7 +531,7 @@ ORDER BY 2 DESC;
 ### 4. Offers within about 200 m (geographic self join)
 
 This is the heaviest query.
-For each offer (about 21,500), the database reads all offers from the same city through the index and calculates the distance.
+For each offer (about 80,700 on 1,000,000 rows), the database reads all offers from the same city through the index and calculates the distance.
 The condition on the coordinates does not use the index.
 
 ```sql
@@ -645,6 +647,40 @@ PostgreSQL writes only queries of 1 s or more to the log.
 Only `docker-compose.limited.yml` sets this limit (`log_min_duration_statement=1000`).
 On the full stack, the script shows no times.
 
+## Load test
+
+The scripts in `bench/` lower the CPU or the memory limit of the database step by step.
+At each step, they run the six heavy queries and record the time, the timeout or the OOM kill of each query.
+The results go to CSV files, one file for each series. A second script draws two charts for each series: a map of the results and a time chart.
+The full description is in [bench/README.md](bench/README.md).
+
+```bash
+cd bench && poetry install && cd ..
+./bench/run_report.sh                          # the series of bench/series/lab_report.conf
+CHART_LANG=both ./bench/run_report.sh          # charts in English and Polish
+ONLY=cpu_lowered_memory_192mb ./bench/run_report.sh   # only one series of the file
+TIMEOUTS=10 ./bench/run_report.sh              # a quick check with one short timeout
+```
+
+Each run writes into a new folder `results/<date>_<time>/`. The charts go into `en/` and `pl/`. The folder also gets the log of the run and a copy of the series file.
+To draw the charts again from the CSV files, without a new measurement, run `poetry run python plot_results.py` in `bench/`.
+A full run of `lab_report.conf` takes about 2 to 3 hours. To keep it running after you close the terminal, start it in `tmux`:
+
+```bash
+tmux new-session -s loadtest "./bench/run_report.sh; exec bash"
+```
+
+Stop the worker before a run (`docker compose stop worker`). Its health checks add load to the database.
+
+Results of a full run (1,000,000 rows, `.env` of the lab):
+
+- Memory lowered at 2 CPU: query 04 takes 90 to 106 s from 512 to 160 MB. At 128 MB, queries 02, 03 and 04 have OOM kills. At 96 MB, every query has an OOM kill.
+- CPU lowered at 512 MB: query 04 takes about 90 s at 2 to 1 CPU and 151 s at 0.5 CPU. The light queries take about 1 s at 0.5 CPU and 11 to 14 s at 0.05 CPU. Query 03 crosses 60 s at 0.2 CPU.
+- CPU lowered at 256 MB: query 04 takes 82 s at 2 CPU, 151 s at 0.5 CPU and more than 180 s at 0.25 CPU.
+- The grid of 192 or 128 MB and 0.5 or 0.25 CPU: the memory limit decides the OOM kills, the CPU limit only makes the queries slower. At 192 MB, 4 queries finish at both CPU limits, about two times slower at 0.25 CPU.
+- Near the limit, the result changes from run to run: query 03 had an OOM kill at 192 MB, but finished at 160 MB.
+- The OOM kills start at a high limit because `shared_buffers=512MB` does not fit into the memory limit of the container.
+
 ## Project structure
 
 ```
@@ -668,6 +704,8 @@ netdata/go.d/                 PostgreSQL collector configuration
 scripts/smoke_test.sh         end-to-end test
 scripts/count_records.sh      row counts of the CSV files
 scripts/query_times.sh        dashboard query times from the PostgreSQL log
+bench/                        load test: lowers the limits, times the queries, draws charts
+results/                      results of the load test, not in the repository
 logs/                         worker logs (created automatically)
 LAB_INSTRUCTIONS.md           this document
 ```
