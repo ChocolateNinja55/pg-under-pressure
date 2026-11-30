@@ -1,7 +1,25 @@
 import pytest
 
-from load_test import (Query, Row, build_series, default_name, default_steps, parse_cpus, parse_memory,
-                       parse_memory_step, stop_note)
+from load_test import (
+    CsvWriter,
+    Query,
+    Row,
+    Series,
+    Status,
+    Step,
+    build_series,
+    covered_by,
+    default_cpu_step,
+    default_memory_step,
+    default_name,
+    default_steps,
+    parse_cpus,
+    parse_memory,
+    parse_memory_step,
+    parse_positive,
+    run_series,
+    stop_note,
+)
 
 
 def row(status: str) -> Row:
@@ -89,9 +107,91 @@ def test_query_label_in():
     assert Query("03_c", "SELECT 1 -- pl: no").label_in("pl") == "03_c"
 
 
-# What:  default steps from PG_MEMORY=2048 and PG_CPUS=4 of the lab .env.
-# Green: the defaults start at the .env value and halve, so nobody needs the lab values to run the script.
-# Red:   default_steps or DEFAULT_FRACTIONS.
+# What:  default steps from 2 GB and 4 cores, and from the Compose defaults 128 MB and 0.2 cores.
+# Green: the real converters halve from the .env value and never go under the Docker minimum.
+# Red:   default_steps, default_memory_step, default_cpu_step or DEFAULT_FRACTIONS.
 def test_default_steps():
-    assert default_steps(2048, lambda v: str(round(v))) == "2048,1024,512,256,128"
-    assert default_steps(4, lambda v: f"{v:g}") == "4,2,1,0.5,0.25"
+    assert default_steps(2048, default_memory_step) == "2048,1024,512,256,128"
+    assert default_steps(4, default_cpu_step) == "4,2,1,0.5,0.25"
+    assert default_steps(128, default_memory_step) == "128,64,32,16,8"
+    assert default_steps(0.2, default_cpu_step) == "0.2,0.1,0.05,0.03,0.01"
+
+
+# What:  a positive number, zero and a negative number for the timeouts and the heartbeat.
+# Green: zero is refused, because statement_timeout = 0 means no timeout at all.
+# Red:   parse_positive; a run with --timeouts 0 never stops a slow query.
+def test_parse_positive():
+    assert parse_positive("60") == 60
+    for text in ("0", "-5"):
+        with pytest.raises(ValueError):
+            parse_positive(text)
+
+
+# What:  steps with a lower, an equal and a higher limit than a failed step, for each limit.
+# Green: a step is covered only when neither limit is higher, so a pair with more CPU still runs.
+# Red:   covered_by; the stop rule skips steps that have more resources than the failed one.
+def test_covered_by():
+    failed = Step(1, 0.25, 192)
+    assert covered_by(Step(2, 0.25, 128), failed)
+    assert covered_by(Step(2, 0.1, 192), failed)
+    assert not covered_by(Step(2, 0.5, 128), failed)
+    assert not covered_by(Step(2, 0.1, 256), failed)
+
+
+class FakeDatabase:
+    """Answers from a table (memory_mb, cpus) -> status, or -> {query: status}. Starts always succeed."""
+
+    def __init__(self, outcome: dict[tuple[int, float], str | dict[str, str]]):
+        self.outcome = outcome
+        self.limits = (0, 0.0)
+        self.runs: list[tuple[int, float, str]] = []
+
+    def recreate(self, cpus=None, memory_mb=None):
+        self.limits = (memory_mb, cpus)
+        return True, ""
+
+    def measure(self, query, timeout_s):
+        self.runs.append((*self.limits, query.name))
+        status = self.outcome[self.limits]
+        if isinstance(status, dict):
+            status = status[query.name]
+        return status, 1.0 if status == "ok" else timeout_s, "", 0
+
+
+def series_run(tmp_path, series, outcome, timeouts=(60,)):
+    db = FakeDatabase(outcome)
+    writer = CsvWriter(tmp_path / f"{series.name}.csv")
+    status = Status(tmp_path / "status.txt", heartbeat_s=3600)
+    queries = [Query("01_a", "SELECT 1"), Query("02_b", "SELECT 2")]
+    results = None
+    for timeout_s in timeouts:
+        results = run_series(db, writer, status, series, queries, timeout_s, "test", results)
+    return db, results
+
+
+# What:  a series of pairs where the first step fails in every query and the second step has more CPU.
+# Green: the step with a higher CPU limit runs, and a later step covered by the failed one is skipped.
+# Scope: run_series, stop_note, covered_by, CsvWriter, Status; the database is a fake, no Docker.
+# Red:   the stop rule in run_series; the 2 x 2 grid of memory_and_cpu_crossed loses a point.
+def test_run_series_stop_rule_with_pairs(tmp_path):
+    series = Series("pairs", "both", [Step(1, 0.25, 192), Step(2, 0.5, 128), Step(3, 0.1, 96)])
+    outcome = {(192, 0.25): "oom", (128, 0.5): "ok", (96, 0.1): "ok"}
+    db, results = series_run(tmp_path, series, outcome)
+    assert {(m, c) for m, c, _ in db.runs} == {(192, 0.25), (128, 0.5)}
+    assert results[(2, "01_a")].status == "ok"
+    assert results[(3, "01_a")].status == "skipped"
+
+
+# What:  two timeout rounds. At 512 MB one query times out and one is ok. At 256 MB both have an OOM kill.
+# Green: the second round runs only the timed-out query again and copies the ok and OOM rows with a note.
+# Scope: run_series across timeout rounds; the database is a fake, no Docker.
+# Red:   the copy rule in run_series; longer timeouts repeat every query, or lose the copied rows.
+def test_run_series_reruns_only_timeouts(tmp_path):
+    series = Series("mem", "memory", [Step(1, 2, 512), Step(2, 2, 256)])
+    outcome = {(512, 2): {"01_a": "timeout", "02_b": "ok"}, (256, 2): "oom"}
+    db, results = series_run(tmp_path, series, outcome, timeouts=(60, 120))
+    assert db.runs.count((512, 2, "01_a")) == 2
+    assert db.runs.count((512, 2, "02_b")) == 1
+    assert db.runs.count((256, 2, "01_a")) == 1
+    assert results[(2, "01_a")].note == "copied from 60 s run"
+    assert results[(2, "01_a")].timeout_s == 120

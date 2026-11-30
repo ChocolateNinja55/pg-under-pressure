@@ -8,14 +8,15 @@ import argparse
 import csv
 import sys
 from collections import defaultdict
+from itertools import pairwise
 from pathlib import Path
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.transforms import offset_copy  # noqa: E402
 import questionary  # noqa: E402
+from matplotlib.transforms import offset_copy  # noqa: E402
 from rich.console import Console  # noqa: E402
 
 from load_test import RESULTS_DIR, load_queries  # noqa: E402
@@ -43,6 +44,7 @@ TEXT = {
         "legend_skipped": "skipped (stop rule)",
         "timeout_line": "timeout {s} s", "skipped_span": "skipped:\nOOM or too slow",
         "marker_oom": "OOM (color = query)", "marker_timeout": "timeout (color = query)",
+        "marker_start_failed": "no start (color = query)",
         "y_axis": "query time [s]",
     },
     "pl": {
@@ -59,6 +61,7 @@ TEXT = {
         "legend_skipped": "pominięte (reguła stopu)",
         "timeout_line": "limit czasu {s} s", "skipped_span": "pominięte:\nOOM lub zbyt wolno",
         "marker_oom": "OOM (kolor = zapytanie)", "marker_timeout": "przekroczony limit czasu (kolor = zapytanie)",
+        "marker_start_failed": "brak startu (kolor = zapytanie)",
         "y_axis": "czas zapytania [s]",
     },
 }
@@ -142,7 +145,7 @@ def title(lowered: str, rows: list[dict], lang: str) -> str:
         return TEXT[lang]["title_cpu"].format(first=cpus["first_cpu"], last=cpus["last_cpu"],
                                               fixed=first["memory_mb"])
     # "Lowered together" is true only if neither limit goes up again, else the steps are just pairs.
-    together = all(float(a[k]) >= float(b[k]) for a, b in zip(steps, steps[1:]) for k in ("memory_mb", "cpus"))
+    together = all(float(a[k]) >= float(b[k]) for a, b in pairwise(steps) for k in ("memory_mb", "cpus"))
     key = "title_both" if together else "title_pairs"
     return TEXT[lang][key].format(first_mem=first["memory_mb"], last_mem=last["memory_mb"], **cpus)
 
@@ -233,21 +236,29 @@ def plot_times(path: Path, rows: list[dict], lang: str) -> Path:
     fig, ax = plt.subplots(figsize=(14, 8))
     # Markers of different queries on the same step and value overlap. A small shift keeps them visible.
     shift = {q: 0.05 * (i - (len(queries) - 1) / 2) for i, q in enumerate(queries)}
+
+    def x_of(row: dict, query: str) -> float:
+        return position[int(row["step"])] + (0 if row["status"] == "ok" else shift[query])
+
     for query in queries:
         query_rows = by_query[query]
-        x_of = lambda r, q=query: position[int(r["step"])] + (0 if r["status"] == "ok" else shift[q])  # noqa: E731
-        measured = [r for r in query_rows if r["status"] in {"ok", "oom", "start_failed"}]
-        (line,) = ax.plot([x_of(r) for r in measured], [float(r["seconds"] or 0) for r in measured],
+        # A failed start has no query time, so it stays off the line.
+        measured = [r for r in query_rows if r["status"] in {"ok", "oom"}]
+        (line,) = ax.plot([x_of(r, query) for r in measured], [float(r["seconds"] or 0) for r in measured],
                           label=labels.get(query, query))
         color = line.get_color()
         ok = [r for r in query_rows if r["status"] == "ok"]
-        ax.scatter([x_of(r) for r in ok], [float(r["seconds"]) for r in ok], marker="o", s=36, color=color, zorder=3)
+        ax.scatter([x_of(r, query) for r in ok], [float(r["seconds"]) for r in ok], marker="o", s=36, color=color,
+                   zorder=3)
         stopped = [r for r in query_rows if r["status"] == "timeout"]
-        ax.scatter([x_of(r) for r in stopped], [int(r["timeout_s"]) for r in stopped], marker="^", s=80,
+        ax.scatter([x_of(r, query) for r in stopped], [int(r["timeout_s"]) for r in stopped], marker="^", s=80,
                    color=color, edgecolors="black", linewidths=0.6, zorder=3)
-        killed = [r for r in query_rows if r["status"] in {"oom", "start_failed"}]
-        ax.scatter([x_of(r) for r in killed], [float(r["seconds"] or 0) for r in killed], marker="X", s=110,
+        killed = [r for r in query_rows if r["status"] == "oom"]
+        ax.scatter([x_of(r, query) for r in killed], [float(r["seconds"] or 0) for r in killed], marker="X", s=110,
                    color=color, edgecolors="black", linewidths=0.6, zorder=4)
+        no_start = [r for r in query_rows if r["status"] == "start_failed"]
+        ax.scatter([x_of(r, query) for r in no_start], [0] * len(no_start), marker="s", s=70, color=color,
+                   edgecolors="black", linewidths=0.6, zorder=4, clip_on=False)
 
     for timeout in timeouts:
         ax.axhline(timeout, linestyle="--", linewidth=1, color="grey")
@@ -263,6 +274,9 @@ def plot_times(path: Path, rows: list[dict], lang: str) -> Path:
 
     ax.scatter([], [], marker="X", color="white", edgecolors="black", s=110, label=TEXT[lang]["marker_oom"])
     ax.scatter([], [], marker="^", color="white", edgecolors="black", s=80, label=TEXT[lang]["marker_timeout"])
+    if any(r["status"] == "start_failed" for r in best.values()):
+        ax.scatter([], [], marker="s", color="white", edgecolors="black", s=70,
+                   label=TEXT[lang]["marker_start_failed"])
     ax.set_xlim(-0.5, len(steps) - 0.5)
     ax.set_xticks(range(len(steps)), [step_label(lowered, s, lang) for s in steps])
     ax.set_ylim(0, max(timeouts) * 1.1)

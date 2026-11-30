@@ -2,7 +2,7 @@
 
 One run measures one series. Changes: recreates the postgres container of docker-compose.limited.yml
 at each step, and at the end recreates it with the values from .env. It never edits .env or the data.
-Appends to <out>/<name>.csv, so run_report.sh can put several series into one folder.
+Writes <out>/<name>.csv and <out>/status.txt. It refuses to start if the CSV file exists.
 Needs: Docker Compose, the data volume with the listings table, and .env in the repository root.
 """
 
@@ -38,6 +38,13 @@ DEFAULT_FRACTIONS = [1, 0.5, 0.25, 0.125, 0.0625]
 # Docker refuses lower values.
 MIN_CPUS = 0.01
 MIN_MEMORY_MB = 6
+# The defaults of docker-compose.limited.yml if .env has no PG_CPUS or PG_MEMORY.
+COMPOSE_DEFAULT_CPUS = "0.2"
+COMPOSE_DEFAULT_MEMORY = "128m"
+# docker inspect and docker exec can hang on a container under memory pressure.
+DOCKER_TIMEOUT_S = 30
+# docker compose up also stops the old container. PostgreSQL gets 10 s for a clean shutdown.
+COMPOSE_UP_TIMEOUT_S = 120
 
 console = Console()
 
@@ -184,6 +191,21 @@ def parse_memory_step(text: str) -> int:
     return value
 
 
+def parse_positive(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise ValueError(f"{value} is not above 0")
+    return value
+
+
+def default_memory_step(megabytes: float) -> str:
+    return str(max(MIN_MEMORY_MB, round(megabytes)))
+
+
+def default_cpu_step(cpus: float) -> str:
+    return format_cpus(max(MIN_CPUS, round(cpus, 2)))
+
+
 def build_series(name: str, lowered: str, mem_steps: list[int], cpu_steps: list[float],
                  fixed_cpus: float, fixed_memory_mb: int) -> Series:
     if lowered == "memory":
@@ -193,7 +215,7 @@ def build_series(name: str, lowered: str, mem_steps: list[int], cpu_steps: list[
     else:
         if len(mem_steps) != len(cpu_steps):
             raise ValueError("lowering both needs the same number of memory and CPU steps")
-        steps = [Step(i, c, m) for i, (m, c) in enumerate(zip(mem_steps, cpu_steps), start=1)]
+        steps = [Step(i, c, m) for i, (m, c) in enumerate(zip(mem_steps, cpu_steps, strict=True), start=1)]
     return Series(name, lowered, steps)
 
 
@@ -215,6 +237,11 @@ def step_label(series: Series, step: Step) -> str:
     if series.lowered == "cpu":
         return f"{format_cpus(step.cpus)} CPU"
     return f"{step.memory_mb} MB / {format_cpus(step.cpus)} CPU"
+
+
+def covered_by(step: Step, failed: Step) -> bool:
+    """True if neither limit of the step is higher than in the failed step, so the step will also fail."""
+    return step.cpus <= failed.cpus and step.memory_mb <= failed.memory_mb
 
 
 def stop_note(step_rows: list[Row], step: int) -> str | None:
@@ -268,6 +295,14 @@ def first_line(exc: Exception) -> str:
     return text.splitlines()[0] if text else type(exc).__name__
 
 
+def run_command(args: list[str], timeout_s: int, **kwargs) -> subprocess.CompletedProcess:
+    """Run a command. If it hangs, it is stopped and returns code 124 (as the timeout command does)."""
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout_s, check=False, **kwargs)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", f"{args[0]} {args[1]}: no answer after {timeout_s} s")
+
+
 class Database:
     """The postgres container and connections to it."""
 
@@ -275,9 +310,10 @@ class Database:
         self.dsn = dsn(settings)
         self.start_timeout_s = start_timeout_s
 
-    def compose(self, *args: str, overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    def compose(self, *args: str, overrides: dict[str, str] | None = None,
+                timeout_s: int = DOCKER_TIMEOUT_S) -> subprocess.CompletedProcess:
         env = dict(os.environ) | (overrides or {})
-        return subprocess.run([*COMPOSE, *args], cwd=ROOT, env=env, capture_output=True, text=True)
+        return run_command([*COMPOSE, *args], timeout_s, cwd=ROOT, env=env)
 
     def container_id(self) -> str:
         return self.compose("ps", "-a", "-q", SERVICE).stdout.strip()
@@ -286,8 +322,10 @@ class Database:
         cid = self.container_id()
         if not cid:
             return {"restarts": 0, "oom_killed": False, "oom_kills": None}
-        out = subprocess.run(["docker", "inspect", cid], capture_output=True, text=True).stdout
-        info = json.loads(out)[0] if out.strip() else {}
+        out = run_command(["docker", "inspect", cid], DOCKER_TIMEOUT_S).stdout
+        # The container can disappear between the two calls. Then inspect prints [] or nothing.
+        found = json.loads(out) if out.strip() else []
+        info = found[0] if found else {}
         return {
             "restarts": info.get("RestartCount", 0),
             "oom_killed": info.get("State", {}).get("OOMKilled", False),
@@ -296,8 +334,7 @@ class Database:
 
     def oom_kills(self, cid: str) -> int | None:
         """Kernel OOM kills in the container cgroup. It counts kills of single backends too."""
-        out = subprocess.run(["docker", "exec", cid, "cat", "/sys/fs/cgroup/memory.events"],
-                             capture_output=True, text=True)
+        out = run_command(["docker", "exec", cid, "cat", "/sys/fs/cgroup/memory.events"], DOCKER_TIMEOUT_S)
         for line in out.stdout.splitlines():
             key, _, value = line.partition(" ")
             if key == "oom_kill":
@@ -309,7 +346,8 @@ class Database:
         overrides = {}
         if cpus is not None and memory_mb is not None:
             overrides = {"PG_CPUS": format_cpus(cpus), "PG_MEMORY": format_memory(memory_mb)}
-        result = self.compose("up", "-d", "--force-recreate", SERVICE, overrides=overrides)
+        result = self.compose("up", "-d", "--force-recreate", SERVICE, overrides=overrides,
+                              timeout_s=COMPOSE_UP_TIMEOUT_S)
         if result.returncode != 0:
             return False, first_line(RuntimeError(result.stderr))
         if not self.wait_ready():
@@ -378,21 +416,29 @@ class CsvWriter:
             writer.writerow(asdict(row))
 
 
+def make_row(series: Series, step: Step, timeout_s: int, query: Query, status: str,
+             seconds: float | None, restarts: int | str, note: str) -> Row:
+    return Row(timeout_s, series.name, series.lowered, step.index, format_cpus(step.cpus), step.memory_mb,
+               query.name, status, "" if seconds is None else f"{seconds:.3f}", str(restarts), note,
+               datetime.now().isoformat(timespec="seconds"))
+
+
 def run_series(db: Database, writer: CsvWriter, status: Status, series: Series, queries: list[Query],
                timeout_s: int, round_label: str,
                previous: dict[tuple[int, str], Row] | None) -> dict[tuple[int, str], Row]:
     """Run the series at one timeout. With previous results, only timed-out and skipped queries run again."""
     results: dict[tuple[int, str], Row] = {}
-    skip = None
+    failed: list[tuple[Step, str]] = []
     total = len(series.steps)
     for step in series.steps:
 
-        def row(query: Query, status: str, seconds: float | None, restarts: int | str, note: str) -> Row:
-            return Row(timeout_s, series.name, series.lowered, step.index, format_cpus(step.cpus),
-                       step.memory_mb, query.name, status, "" if seconds is None else f"{seconds:.3f}",
-                       str(restarts), note, datetime.now().isoformat(timespec="seconds"))
+        def row(query: Query, status: str, seconds: float | None, restarts: int | str, note: str,
+                step: Step = step) -> Row:
+            return make_row(series, step, timeout_s, query, status, seconds, restarts, note)
 
         step_rows: dict[str, Row] = {}
+        # A step with one limit higher than in every failed step still runs, for example in a series of pairs.
+        skip = next((note for failed_step, note in failed if covered_by(step, failed_step)), None)
         if skip:
             for q in queries:
                 step_rows[q.name] = row(q, "skipped", None, "", skip)
@@ -420,9 +466,10 @@ def run_series(db: Database, writer: CsvWriter, status: Status, series: Series, 
                         step_rows[q.name] = row(q, result, seconds, restarts, note)
                     r = step_rows[q.name]
                     log(f"  {q.name:<30} {r.status:<12} {r.seconds or '-':>9} s  {r.note}")
-            skip = stop_note(list(step_rows.values()), step.index)
-            if skip:
-                log(f"  [yellow]stop: {skip}[/]")
+            note = stop_note(list(step_rows.values()), step.index)
+            if note:
+                failed.append((step, note))
+                log(f"  [yellow]stop: {note}[/]")
         for q in queries:
             results[(step.index, q.name)] = step_rows[q.name]
             writer.write(step_rows[q.name])
@@ -456,7 +503,7 @@ def ask(args: argparse.Namespace, all_queries: list[Query]) -> None:
         choices=[questionary.Choice(q.name, checked=q.name in chosen) for q in all_queries],
         validate=lambda picked: bool(picked) or "Choose at least one query",
     ).unsafe_ask())
-    args.timeouts = text("Timeouts in seconds (for example 60,120,180):", args.timeouts, int)
+    args.timeouts = text("Timeouts in seconds (for example 60,120,180):", args.timeouts, parse_positive)
     name = args.name or default_name(args.lower, float(args.fixed_cpus), parse_memory(args.fixed_memory))
     args.name = text("Series name (file name of the CSV and the charts):", name)
     args.out = text("Output folder:", args.out)
@@ -486,9 +533,10 @@ def summary(settings: dict[str, str], rows: int, series: Series, queries: list[Q
     console.print(table)
 
 
-def report(results: dict[tuple[int, str], Row], series: Series) -> None:
+def report(results: dict[tuple[int, str], Row], series: Series, interrupted: bool) -> None:
     statuses = ["ok", "oom", "timeout", "start_failed", "error", "skipped"]
-    table = Table(title=f"{series.name}: result at the longest timeout")
+    what = "last complete timeout round before the interrupt" if interrupted else "result at the longest timeout"
+    table = Table(title=f"{series.name}: {what}")
     for column in ["Step", *statuses]:
         table.add_column(column)
     for step in series.steps:
@@ -498,12 +546,12 @@ def report(results: dict[tuple[int, str], Row], series: Series) -> None:
 
 
 def parse_args(settings: dict[str, str]) -> argparse.Namespace:
-    env_cpus = float(settings.get("PG_CPUS", "1"))
-    env_memory = parse_memory(settings.get("PG_MEMORY", "1g"))
+    env_cpus = float(settings.get("PG_CPUS", COMPOSE_DEFAULT_CPUS))
+    env_memory = parse_memory(settings.get("PG_MEMORY", COMPOSE_DEFAULT_MEMORY))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--lower", choices=LOWERED, default="memory")
-    mem_default = default_steps(env_memory, lambda v: str(max(MIN_MEMORY_MB, round(v))))
-    cpu_default = default_steps(env_cpus, lambda v: format_cpus(max(MIN_CPUS, round(v, 2))))
+    mem_default = default_steps(env_memory, default_memory_step)
+    cpu_default = default_steps(env_cpus, default_cpu_step)
     parser.add_argument("--mem-steps", default=mem_default,
                         help="MB, from high to low (default: PG_MEMORY x 1, 1/2, 1/4, 1/8, 1/16)")
     parser.add_argument("--cpu-steps", default=cpu_default,
@@ -516,9 +564,9 @@ def parse_args(settings: dict[str, str]) -> argparse.Namespace:
     parser.add_argument("--timeouts", default="60", help="seconds, for example 60,120,180")
     parser.add_argument("--name", default="", help="series name (default: built from --lower and the fixed value)")
     parser.add_argument("--out", default=str(RESULTS_DIR / datetime.now().strftime("%Y-%m-%d_%H%M")))
-    parser.add_argument("--start-timeout", type=int, default=60,
+    parser.add_argument("--start-timeout", type=parse_positive, default=60,
                         help="seconds to wait for the database after a restart")
-    parser.add_argument("--heartbeat", type=int, default=30,
+    parser.add_argument("--heartbeat", type=parse_positive, default=30,
                         help="seconds between the 'still working' lines during a long query")
     parser.add_argument("--expected-rows", type=int, default=None,
                         help="stop if the listings table has another row count (default: no check)")
@@ -546,7 +594,7 @@ def main() -> int:
         series = build_series(args.name or default_name(args.lower, fixed_cpus, fixed_memory), args.lower,
                               parse_list(args.mem_steps, parse_memory_step), parse_list(args.cpu_steps, parse_cpus),
                               fixed_cpus, fixed_memory)
-        timeouts = sorted(parse_list(args.timeouts, int))
+        timeouts = sorted(set(parse_list(args.timeouts, parse_positive)))
     except ValueError as exc:
         log(f"[red]{exc}[/]")
         return 2
@@ -572,7 +620,11 @@ def main() -> int:
         return 1
 
     summary(settings, rows, series, queries, timeouts, csv_path)
-    if not args.yes and not questionary.confirm("Start?", default=False).unsafe_ask():
+    try:
+        start = args.yes or questionary.confirm("Start?", default=False).unsafe_ask()
+    except KeyboardInterrupt:
+        start = False
+    if not start:
         log("Nothing changed.")
         return 0
 
@@ -580,6 +632,7 @@ def main() -> int:
     status = Status(csv_path.parent / "status.txt", args.heartbeat)
     results: dict[tuple[int, str], Row] = {}
     interrupted = False
+    restored, why = False, ""
     log(f"Start of {series.name}")
     try:
         for number, timeout_s in enumerate(timeouts, start=1):
@@ -591,12 +644,21 @@ def main() -> int:
     finally:
         log("Restoring postgres with the limits from .env...")
         status.set(f"{series.name} | restoring postgres")
-        db.recreate()
+        with status.heartbeat("waiting for postgres"):
+            restored, why = db.recreate()
+            # After an OOM kill, crash recovery can take longer than one start timeout.
+            if not restored and why.startswith("not ready"):
+                restored = db.wait_ready()
     status.where = series.name
-    status.write("interrupted" if interrupted else "finished")
-    report(results, series)
+    if not restored:
+        log(f"[red]Postgres did not come back with the limits from .env: {why}[/]")
+        log("[red]Start it by hand: docker compose -f docker-compose.limited.yml up -d postgres[/]")
+    status.write("interrupted" if interrupted else "finished" if restored else "restore_failed")
+    report(results, series, interrupted)
     log(f"End of {series.name} after {clock(time.monotonic() - status.started)}. CSV file: {csv_path}")
-    return 130 if interrupted else 0
+    if interrupted:
+        return 130
+    return 0 if restored else 1
 
 
 if __name__ == "__main__":

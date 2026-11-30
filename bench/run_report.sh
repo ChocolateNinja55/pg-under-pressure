@@ -6,7 +6,8 @@
 #        TIMEOUTS=10 ./bench/run_report.sh         (one short timeout for every series, for a quick check)
 #        OUT=results/my_test ./bench/run_report.sh (another output folder)
 #        CHART_LANG=both ./bench/run_report.sh     (chart text: en, pl or both; default en)
-#        ONLY=name1,name2 ./bench/run_report.sh    (only these series and merge lines of the file)
+#        ONLY=name1,name2 ./bench/run_report.sh    (only these series and merge lines of the file;
+#                                                  a merge line also needs its series in ONLY)
 # Watch the progress from another terminal: watch cat results/<folder>/status.txt
 set -uo pipefail
 
@@ -19,7 +20,8 @@ OUT=$(realpath -m "${OUT:-$(dirname "$0")/../results/$(date +%Y-%m-%d_%H%M)}")
 cd "$(dirname "$0")" || exit 1
 mkdir -p "$OUT"
 cp "$SERIES_FILE" "$OUT/series.conf"
-exec > >(tee -a "$OUT/run.log") 2>&1
+# tee ignores Ctrl+C. The log then keeps the last lines: the interrupt and the restore of postgres.
+exec > >(trap '' INT; exec tee -a "$OUT/run.log") 2>&1
 # Rich wraps tables at 80 columns when the output goes to a pipe.
 export COLUMNS=${COLUMNS:-140}
 
@@ -66,8 +68,15 @@ while read -r name timeouts flags; do
   echo
   echo "$(stamp) === series $number/$total: $name (elapsed $(elapsed))"
   status "working  series $number/$total: $name  (elapsed $(elapsed))"
-  if ! py load_test.py --yes --out "$OUT" --name "$name" --timeouts "${TIMEOUTS:-$timeouts}" \
-      "${defaults[@]}" "${series_flags[@]}" < /dev/null; then
+  py load_test.py --yes --out "$OUT" --name "$name" --timeouts "${TIMEOUTS:-$timeouts}" \
+    "${defaults[@]}" "${series_flags[@]}" < /dev/null
+  code=$?
+  if ((code == 130)); then
+    status "interrupted  series $number/$total: $name  (elapsed $(elapsed))"
+    echo "$(stamp) Interrupted in series $name after $(elapsed). The CSV files keep the rows written so far."
+    exit 130
+  fi
+  if ((code != 0)); then
     echo "$name" >> "$OUT/failed.txt"
     echo "$(stamp) Series $name failed. See the output above."
   fi
