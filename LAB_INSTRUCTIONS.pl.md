@@ -17,6 +17,7 @@ English version: [LAB_INSTRUCTIONS.md](LAB_INSTRUCTIONS.md).
 - [Zależności workera](#zależności-workera-poetry)
 - [Testy](#testy)
 - [Skrypty pomocnicze](#skrypty-pomocnicze)
+- [Test obciążeniowy](#test-obciążeniowy)
 
 ## Zanim zaczniesz
 
@@ -106,7 +107,7 @@ Postęp widać w logach workera:
 docker compose logs -f worker
 ```
 
-Gdy pojawi się `Data ready: 266415 listings from 19 files`, dane są w bazie. Otwórz teraz
+Gdy pojawi się `Data ready: 1000000 listings from 19 files`, dane są w bazie. Otwórz teraz
 Grafanę i zanotuj czasy zapytań - to punkt odniesienia.
 
 ### Krok 2. Stack z ograniczeniami
@@ -338,7 +339,7 @@ w pliku `.env`, nie w tym pliku. Jeśli zmieniasz coś w innych usługach, zmie�
 Efekt limitów widać w Grafanie (czas zapytań, czas odpowiedzi healthchecka), w Netdata
 (sekcja kontenera `apartments-postgres-1`: użycie CPU względem limitu, pamięć) i w logach workera.
 
-Zmierzone czasy najcięższego panelu (laptop 8 rdzeni, 16 GB):
+Zmierzone czasy najcięższego panelu (laptop 8 rdzeni, 16 GB, na oryginalnych 266 415 wierszach):
 
 | Tryb                        | Czas   | Wynik |
 |-----------------------------|--------|-------|
@@ -433,7 +434,8 @@ Na co patrzeć w wyniku `EXPLAIN ANALYZE`:
 | `Workers Launched: N` | liczba procesów równoległych (`max_parallel_workers_per_gather`) |
 | `Buffers: shared hit / read` | strony z pamięci podręcznej (`shared_buffers`) / z dysku |
 
-Zmierzone czasy (pełny stack, laptop 8 rdzeni, 16 GB, domyślne ustawienia PostgreSQL):
+Zmierzone czasy (pełny stack, laptop 8 rdzeni, 16 GB, domyślne ustawienia PostgreSQL, na oryginalnych 266 415 wierszach).
+Na 1 000 000 wierszy z `.env` z laboratorium (4 CPU, 2 GB) zapytanie 3 trwa ok. 17 s, a zapytanie 4 ok. 92 s:
 
 | # | Panel | `Execution Time` | Co obciąża bazę |
 |---|-------|------------------|-----------------|
@@ -508,7 +510,7 @@ ORDER BY 2 DESC;
 
 ### 4. Liczba ofert w promieniu ok. 200 m (geograficzny self join)
 
-Najcięższe zapytanie. Dla każdej oferty (ok. 21,5 tys.) baza przegląda przez indeks wszystkie oferty
+Najcięższe zapytanie. Dla każdej oferty (ok. 80,7 tys. przy 1 000 000 wierszy) baza przegląda przez indeks wszystkie oferty
 z tego samego miasta i sprawdza odległość. Warunek na współrzędnych nie korzysta z indeksu.
 
 ```sql
@@ -622,6 +624,40 @@ Skrypt wymaga działającego stacka i pliku `.env`. PostgreSQL zapisuje zapytani
 gdy trwa co najmniej 1 s, a ten próg (`log_min_duration_statement=1000`) ustawia tylko
 `docker-compose.limited.yml`. Na pełnym stacku skrypt nie pokaże czasów.
 
+## Test obciążeniowy
+
+Skrypty w `bench/` krok po kroku obniżają limit CPU albo pamięci bazy.
+W każdym kroku uruchamiają sześć ciężkich zapytań i zapisują dla każdego czas, timeout albo OOM.
+Wyniki trafiają do plików CSV, jeden plik na serię. Drugi skrypt rysuje dla każdej serii dwa wykresy: mapę wyników i wykres czasów.
+Pełny opis (po angielsku) jest w [bench/README.md](bench/README.md).
+
+```bash
+cd bench && poetry install && cd ..
+./bench/run_report.sh                          # serie z bench/series/lab_report.conf
+CHART_LANG=both ./bench/run_report.sh          # wykresy po angielsku i po polsku
+ONLY=cpu_lowered_memory_192mb ./bench/run_report.sh   # tylko jedna seria z pliku
+TIMEOUTS=10 ./bench/run_report.sh              # szybkie sprawdzenie z jednym krótkim timeoutem
+```
+
+Każde uruchomienie zapisuje do nowego folderu `results/<data>_<godzina>/`. Wykresy trafiają do `en/` i `pl/`. W folderze jest też log przebiegu i kopia pliku serii.
+Żeby narysować wykresy ponownie z plików CSV, bez nowego pomiaru, uruchom `poetry run python plot_results.py` w `bench/`.
+Pełny przebieg `lab_report.conf` trwa ok. 2-3 godzin. Żeby działał po zamknięciu terminala, uruchom go w `tmux`:
+
+```bash
+tmux new-session -s loadtest "./bench/run_report.sh; exec bash"
+```
+
+Przed testem zatrzymaj workera (`docker compose stop worker`). Jego sprawdzenia dostępności obciążają bazę.
+
+Wyniki pełnego przebiegu (1 000 000 wierszy, `.env` z laboratorium):
+
+- Pamięć obniżana przy 2 CPU: zapytanie 04 trwa 90-106 s od 512 do 160 MB. Przy 128 MB OOM mają zapytania 02, 03 i 04. Przy 96 MB OOM mają wszystkie zapytania.
+- CPU obniżane przy 512 MB: zapytanie 04 trwa ok. 90 s przy 2-1 CPU i 151 s przy 0,5 CPU. Lekkie zapytania trwają ok. 1 s przy 0,5 CPU i 11-14 s przy 0,05 CPU. Zapytanie 03 przekracza 60 s przy 0,2 CPU.
+- CPU obniżane przy 256 MB: zapytanie 04 trwa 82 s przy 2 CPU, 151 s przy 0,5 CPU i ponad 180 s przy 0,25 CPU.
+- Siatka 192 lub 128 MB i 0,5 lub 0,25 CPU: o OOM decyduje limit pamięci, limit CPU tylko spowalnia zapytania. Przy 192 MB 4 zapytania kończą się przy obu limitach CPU, przy 0,25 CPU ok. dwa razy wolniej.
+- Blisko granicy wynik zmienia się między przebiegami: zapytanie 03 miało OOM przy 192 MB, a przy 160 MB się zakończyło.
+- OOM zaczyna się przy dużym limicie, bo `shared_buffers=512MB` nie mieści się w limicie pamięci kontenera.
+
 ## Struktura projektu
 
 ```
@@ -645,6 +681,8 @@ netdata/go.d/                 konfiguracja kolektora PostgreSQL
 scripts/smoke_test.sh         test end-to-end
 scripts/count_records.sh      liczba wierszy w plikach CSV
 scripts/query_times.sh        czasy zapytań z dashboardu z logu PostgreSQL
+bench/                        test obciążeniowy: obniża limity, mierzy zapytania, rysuje wykresy
+results/                      wyniki testu obciążeniowego, nie ma ich w repozytorium
 logs/                         logi workera (tworzone automatycznie)
 LAB_INSTRUCTIONS.md           ten dokument po angielsku
 LAB_INSTRUCTIONS.pl.md        ten dokument

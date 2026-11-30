@@ -5,7 +5,7 @@ The test data is a public data set of Polish apartment listings.
 
 ## What the project does
 
-The project runs a PostgreSQL database in Docker Compose and loads about 266,000 apartment listings into it.
+The project runs a PostgreSQL database in Docker Compose and loads 1,000,000 apartment listings into it.
 A Grafana dashboard runs heavy analytical queries on this data.
 You limit the CPU and memory of the database container and make the PostgreSQL parameters weaker.
 Then you watch how query times and database stability change.
@@ -35,8 +35,12 @@ The data comes from [Apartment Prices in Poland](https://www.kaggle.com/datasets
 
 | Files | Content | Months | Rows |
 |-------|---------|--------|------|
-| `apartments_pl_YYYY_MM.csv` | sale offers | 2023-08 to 2024-06 | 195,568 |
-| `apartments_rent_pl_YYYY_MM.csv` | rent offers | 2023-11 to 2024-06 | 70,847 |
+| `apartments_pl_YYYY_MM.csv` | sale offers | 2023-08 to 2024-06 | 734,074 (195,568 original) |
+| `apartments_rent_pl_YYYY_MM.csv` | rent offers | 2023-11 to 2024-06 | 265,926 (70,847 original) |
+
+The original data set has 266,415 rows. The files add 733,585 synthetic rows, so the table has 1,000,000 rows.
+A synthetic row is a changed copy of an original row from the same file. Its `id` starts with `syn`.
+The synthetic rows are not real offers. Do not use them as facts about the market.
 
 The listings cover the 15 largest Polish cities.
 Each row is one offer in one monthly snapshot, with the asking price, the size, the location and the distances to points of interest.
@@ -55,13 +59,25 @@ You need Docker with Docker Compose v2 and the free ports `5433`, `3001` and `19
    docker compose logs -f worker
    ```
 
-4. Wait for the log line `Data ready: 266415 listings from 19 files`.
+4. Wait for the log line `Data ready: 1000000 listings from 19 files`.
 5. Open Grafana at http://localhost:3001 and Netdata at http://localhost:19999.
 6. Start the stack with limits:
 
    ```bash
    docker compose -f docker-compose.limited.yml up -d --build
    ```
+
+## Load test
+
+`bench/` holds a load test. It lowers the CPU or the memory limit of the database step by step and runs the heavy queries at each step.
+It writes the time, the timeout or the OOM kill of each query to CSV files and draws charts from them.
+The series to run are in a configuration file, so you can change them without a change to the code.
+
+```bash
+./bench/run_report.sh
+```
+
+[bench/README.md](bench/README.md) describes the scripts, the configuration file and the charts.
 
 ## Lab instructions
 
@@ -73,7 +89,8 @@ The instructions include:
 - a real OOM incident, step by step,
 - the dashboard queries, ready for `EXPLAIN (ANALYZE, BUFFERS)`,
 - migrations, dependencies and tests,
-- helper scripts for row counts and query times.
+- helper scripts for row counts and query times,
+- the load test.
 
 ## Security
 
@@ -92,6 +109,7 @@ data/                         CSV files (not in the repository)
 worker/                       Python worker: migrations, CSV import, health checks, tests
 grafana/provisioning/         Grafana data source and dashboard
 netdata/go.d/                 Netdata PostgreSQL collector
+bench/                        load test: lowers the limits, times the queries, draws charts (see bench/README.md)
 scripts/smoke_test.sh         end-to-end test
 scripts/count_records.sh      row counts of the CSV files
 scripts/query_times.sh        dashboard query times from the PostgreSQL log
