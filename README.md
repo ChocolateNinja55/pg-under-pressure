@@ -42,6 +42,28 @@ The original data set has 266,415 rows. The files add 733,585 synthetic rows, so
 A synthetic row is a changed copy of an original row from the same file. Its `id` starts with `syn`.
 The synthetic rows are not real offers. Do not use them as facts about the market.
 
+`scripts/augment_to_million.py` makes the synthetic rows. It uses only the Python standard library:
+
+```bash
+python3 scripts/augment_to_million.py                 # 1,000,000 rows in total, seed 42
+python3 scripts/augment_to_million.py --target 500000 # another total
+python3 scripts/augment_to_million.py --target 0      # keep only the original rows
+```
+
+The script removes the synthetic rows that a file already has, then adds new ones. The same seed gives the same files.
+Each file gets new rows in proportion to its original size.
+The share of sale and rent offers and the share of each month stay the same.
+A synthetic row takes a random original row of the same file and changes it:
+
+- The price changes by a factor from 0.85 to 1.15, within the price range of the file.
+- The area changes by up to 5 % and up to 2 m², within 25 to 150 m².
+- The coordinates move by up to about 300 m. The distances to the centre and to points of interest change by up to 10 %.
+- In 20 % of the rows, the rooms, the floors, the build year, each yes/no field and each category field change.
+- The city stays the same. An empty field stays empty.
+
+The script reads all files into memory and needs about 1 GB of RAM for 1,000,000 rows.
+To run its tests, use the Poetry environment of `bench/`: `cd bench && poetry run pytest ../scripts/tests`.
+
 The listings cover the 15 largest Polish cities.
 Each row is one offer in one monthly snapshot, with the asking price, the size, the location and the distances to points of interest.
 The CSV files are not in this repository. You download them into `data/` before the first start.
