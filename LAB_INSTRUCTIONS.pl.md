@@ -47,6 +47,39 @@ Worker ładuje każdy plik o nazwie w rodzaju `apartments_pl_2023_08.csv` lub `a
 Pliki o innych nazwach (np. `apartments_pl_2023_08 (1).csv`) pomija z ostrzeżeniem w logu. Jeśli archiwum ma miesiące
 po 2024-06, liczby wierszy będą inne niż w tym dokumencie.
 
+### Dodanie wierszy syntetycznych
+
+Pliki z Kaggle mają 266 415 wierszy. Czasy i awarie opisane w tym dokumencie dotyczą 1 000 000 wierszy.
+Przed pierwszym startem dodaj wiersze syntetyczne:
+
+```bash
+python3 scripts/augment_to_million.py
+```
+
+Skrypt wymaga Pythona 3.12 lub nowszego i około 1 GB RAM. Działa około 20 sekund.
+Dopisuje nowe wiersze do tych samych 19 plików w `data/`. Każdy nowy wiersz to zmieniona kopia
+oryginalnego wiersza z tego samego pliku, a jego `id` zaczyna się od `syn`. Oryginalne wiersze się nie zmieniają.
+Zmiany opisuje sekcja [Data](README.md#data) w README.
+
+| Komenda | Wynik |
+|---------|-------|
+| `python3 scripts/augment_to_million.py` | razem 1 000 000 wierszy, ziarno 42 |
+| `python3 scripts/augment_to_million.py --target 500000` | razem 500 000 wierszy |
+| `python3 scripts/augment_to_million.py --target 0` | tylko oryginalne wiersze |
+| `python3 scripts/augment_to_million.py --seed 7` | inne wiersze syntetyczne |
+
+Skrypt najpierw usuwa wiersze syntetyczne, które plik już ma, więc można go uruchomić ponownie
+na tych samych plikach. To samo ziarno daje te same pliki.
+
+Worker ładuje każdy plik (po nazwie) tylko raz. Jeśli zmienisz pliki po pierwszym starcie, załaduj dane od nowa:
+
+```bash
+docker compose down -v
+docker compose up -d --build
+```
+
+`./scripts/count_records.sh` pokazuje liczbę wierszy oryginalnych i syntetycznych w każdym pliku.
+
 ### Plik .env
 
 Pliku `.env` nie ma w repozytorium, bo zawiera hasło do bazy. Utwórz `.env` w głównym katalogu
@@ -593,6 +626,9 @@ docker compose run --rm --no-deps --build worker pytest -q
 
 # test end-to-end działającego stacka (wymaga curl i jq)
 ./scripts/smoke_test.sh
+
+# testy generatora wierszy syntetycznych (w środowisku Poetry katalogu bench/)
+cd bench && poetry run pytest ../scripts/tests
 ```
 
 Test end-to-end sprawdza wszystkie usługi (baza, migracje, dane, worker, Grafana, Netdata)
@@ -680,6 +716,7 @@ grafana/provisioning/
 netdata/go.d/                 konfiguracja kolektora PostgreSQL
 scripts/smoke_test.sh         test end-to-end
 scripts/count_records.sh      liczba wierszy w plikach CSV
+scripts/augment_to_million.py dodaje wiersze syntetyczne do plików CSV
 scripts/query_times.sh        czasy zapytań z dashboardu z logu PostgreSQL
 bench/                        test obciążeniowy: obniża limity, mierzy zapytania, rysuje wykresy
 results/                      wyniki testu obciążeniowego, nie ma ich w repozytorium

@@ -46,6 +46,39 @@ The worker loads every file with a name such as `apartments_pl_2023_08.csv` or `
 For other names, for example `apartments_pl_2023_08 (1).csv`, the worker logs a warning and skips the file.
 If the archive has more months than 2024-06, the row counts in this document will be different.
 
+### Add the synthetic rows
+
+The Kaggle files have 266,415 rows. The times and the failures in this document are for 1,000,000 rows.
+Before the first start, add the synthetic rows:
+
+```bash
+python3 scripts/augment_to_million.py
+```
+
+The script needs Python 3.12 or newer and about 1 GB of RAM. It runs for about 20 seconds.
+It writes the new rows into the same 19 files in `data/`. Each new row is a changed copy of an original row from the same file.
+Its `id` starts with `syn`. The original rows do not change.
+The section [Data](README.md#data) of the README describes the changes.
+
+| Command | Result |
+|---------|--------|
+| `python3 scripts/augment_to_million.py` | 1,000,000 rows in total, seed 42 |
+| `python3 scripts/augment_to_million.py --target 500000` | 500,000 rows in total |
+| `python3 scripts/augment_to_million.py --target 0` | only the original rows |
+| `python3 scripts/augment_to_million.py --seed 7` | other synthetic rows |
+
+The script first removes the synthetic rows that a file already has. You can run it again on the same files.
+The same seed gives the same files.
+
+The worker loads each file name only once. If you change the files after the first start, load the data again:
+
+```bash
+docker compose down -v
+docker compose up -d --build
+```
+
+Use `./scripts/count_records.sh` to see the original and the synthetic rows in each file.
+
 ### Create the .env file
 
 The `.env` file is not in the repository, because it holds the database password.
@@ -614,6 +647,9 @@ docker compose run --rm --no-deps --build worker pytest -q
 
 # end-to-end test of the running stack (needs curl and jq)
 ./scripts/smoke_test.sh
+
+# tests of the synthetic row generator (in the Poetry environment of bench/)
+cd bench && poetry run pytest ../scripts/tests
 ```
 
 The end-to-end test checks all services: the database, migrations, data, worker, Grafana and Netdata.
@@ -703,6 +739,7 @@ grafana/provisioning/
 netdata/go.d/                 PostgreSQL collector configuration
 scripts/smoke_test.sh         end-to-end test
 scripts/count_records.sh      row counts of the CSV files
+scripts/augment_to_million.py adds synthetic rows to the CSV files
 scripts/query_times.sh        dashboard query times from the PostgreSQL log
 bench/                        load test: lowers the limits, times the queries, draws charts
 results/                      results of the load test, not in the repository
